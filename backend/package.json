@@ -20,9 +20,11 @@
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.1.1",
+    "odbc": "^2.5.0",
     "pdfkit": "^0.18.0",
     "pg": "^8.21.0",
-    "uuid": "^14.0.0"
+    "uuid": "^14.0.0",
+    "zklib-ts": "^1.0.8"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",

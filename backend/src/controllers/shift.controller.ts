@@ -80,62 +80,193 @@ export const assignShift = async (
   req: Request,
   res: Response
 ): Promise<void> => {
+  const client = await pool.connect();
+
   try {
     const {
       employee_id,
       shift_id,
-      effective_from
+      effective_from,
     } = req.body;
 
-    await pool.query(
+    if (
+      !employee_id ||
+      !shift_id ||
+      !effective_from
+    ) {
+      res.status(400).json({
+        success: false,
+        message:
+          "employee_id, shift_id and effective_from are required",
+      });
+      return;
+    }
+
+    await client.query("BEGIN");
+
+    /*
+     * Make sure employee exists.
+     */
+    const employeeResult =
+      await client.query(
+        `
+        SELECT id
+        FROM employees
+        WHERE id = $1
+        `,
+        [employee_id]
+      );
+
+    if (
+      employeeResult.rows.length === 0
+    ) {
+      await client.query("ROLLBACK");
+
+      res.status(404).json({
+        success: false,
+        message: "Employee not found",
+      });
+
+      return;
+    }
+
+    /*
+     * Make sure shift exists.
+     */
+    const shiftResult =
+      await client.query(
+        `
+        SELECT id
+        FROM shifts
+        WHERE id = $1
+        `,
+        [shift_id]
+      );
+
+    if (
+      shiftResult.rows.length === 0
+    ) {
+      await client.query("ROLLBACK");
+
+      res.status(404).json({
+        success: false,
+        message: "Shift not found",
+      });
+
+      return;
+    }
+
+    /*
+     * Check whether another assignment
+     * already starts on the same date.
+     */
+    const duplicate =
+      await client.query(
+        `
+        SELECT id
+        FROM employee_shift_assignments
+        WHERE employee_id = $1
+        AND effective_from = $2
+        LIMIT 1
+        `,
+        [
+          employee_id,
+          effective_from,
+        ]
+      );
+
+    if (duplicate.rows.length > 0) {
+      await client.query("ROLLBACK");
+
+      res.status(409).json({
+        success: false,
+        message:
+          "An employee shift assignment already exists for this effective date.",
+      });
+
+      return;
+    }
+
+    /*
+     * Close the currently active assignment.
+     *
+     * IMPORTANT:
+     * The old assignment ends one day before
+     * the NEW assignment starts.
+     */
+    await client.query(
       `
       UPDATE employee_shift_assignments
-      SET effective_to = CURRENT_DATE - INTERVAL '1 day'
+      SET effective_to =
+        ($2::date - INTERVAL '1 day')::date
       WHERE employee_id = $1
       AND effective_to IS NULL
-      `,
-      [employee_id]
-    );
-
-    const result = await pool.query(
-      `
-      INSERT INTO employee_shift_assignments
-      (
-        employee_id,
-        shift_id,
-        effective_from
-      )
-      VALUES ($1,$2,$3)
-      RETURNING *
+      AND effective_from < $2::date
       `,
       [
         employee_id,
-        shift_id,
-        effective_from
+        effective_from,
       ]
     );
 
-    await pool.query(
+    /*
+     * Insert the new assignment.
+     */
+    const result =
+      await client.query(
+        `
+        INSERT INTO employee_shift_assignments
+        (
+          employee_id,
+          shift_id,
+          effective_from
+        )
+        VALUES ($1, $2, $3)
+        RETURNING *
+        `,
+        [
+          employee_id,
+          shift_id,
+          effective_from,
+        ]
+      );
+
+    /*
+     * Keep employees.shift_id synchronized
+     * with the current assignment.
+     */
+    await client.query(
       `
       UPDATE employees
       SET shift_id = $1
       WHERE id = $2
       `,
-      [shift_id, employee_id]
+      [
+        shift_id,
+        employee_id,
+      ]
     );
+
+    await client.query("COMMIT");
 
     res.status(201).json({
       success: true,
-      data: result.rows[0]
+      data: result.rows[0],
     });
 
   } catch (error) {
+    await client.query("ROLLBACK");
+
     console.error(error);
 
     res.status(500).json({
       success: false,
-      message: "Failed to assign shift"
+      message:
+        "Failed to assign shift",
     });
+
+  } finally {
+    client.release();
   }
 };
 

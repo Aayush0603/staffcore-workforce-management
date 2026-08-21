@@ -18,7 +18,6 @@ import {
   DialogContent,
   DialogActions,
   IconButton,
-  Divider,
 } from "@mui/material";
 
 import DownloadIcon from "@mui/icons-material/Download";
@@ -164,13 +163,15 @@ const SalarySlips = () => {
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               size="small"
-              InputProps={{
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <SearchIcon sx={{ color: '#9ca3af', fontSize: 20 }} />
-                  </InputAdornment>
-                ),
-              }}
+              slotProps={{
+  input: {
+    startAdornment: (
+      <InputAdornment position="start">
+        <SearchIcon sx={{ color: "#9ca3af", fontSize: 20 }} />
+      </InputAdornment>
+    ),
+  },
+}}
               sx={{ width: 280, backgroundColor: '#fff', borderRadius: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
             />
             <TextField
@@ -178,7 +179,11 @@ const SalarySlips = () => {
               value={month}
               onChange={(e) => setMonth(e.target.value === "" ? "" : Number(e.target.value))}
               size="small"
-              displayEmpty
+              slotProps={{
+  select: {
+    displayEmpty: true,
+  },
+}}
               sx={{ width: 120, backgroundColor: '#fff', borderRadius: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
             >
               <MenuItem value="">Month</MenuItem>
@@ -191,7 +196,11 @@ const SalarySlips = () => {
               value={year}
               onChange={(e) => setYear(e.target.value === "" ? "" : Number(e.target.value))}
               size="small"
-              displayEmpty
+              slotProps={{
+  select: {
+    displayEmpty: true,
+  },
+}}
               sx={{ width: 100, backgroundColor: '#fff', borderRadius: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
             >
               <MenuItem value="">Year</MenuItem>
@@ -316,9 +325,15 @@ const SalarySlips = () => {
         onClose={() => setQuickViewOpen(false)}
         maxWidth="sm"
         fullWidth
-        PaperProps={{
-          sx: { borderRadius: 3, boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)' }
-        }}
+        slotProps={{
+  paper: {
+    sx: {
+      borderRadius: 3,
+      boxShadow:
+        "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
+    },
+  },
+}}
       >
         {selectedSlip && (() => {
           const details = getMockDetails(selectedSlip.net_salary);
