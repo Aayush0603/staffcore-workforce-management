@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+
 import {
   Box,
   Paper,
@@ -7,13 +8,17 @@ import {
 } from "@mui/material";
 
 import PeopleIcon from "@mui/icons-material/People";
-import AssignmentIcon from "@mui/icons-material/Assignment";
+import EventAvailableIcon from "@mui/icons-material/EventAvailable";
+import EventBusyIcon from "@mui/icons-material/EventBusy";
 import AddIcon from "@mui/icons-material/Add";
 import CalculateIcon from "@mui/icons-material/Calculate";
 
 import { useNavigate } from "react-router-dom";
+
 import { getDashboardStats } from "../../services/dashboardService";
+
 import AdminLayout from "../../layouts/AdminLayout/AdminLayout";
+
 import {
   BarChart,
   Bar,
@@ -25,67 +30,160 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
-const chartData = [
-  { name: "Mon", Present: 210, Absent: 10, OnLeave: 20 },
-  { name: "Tue", Present: 215, Absent: 8, OnLeave: 17 },
-  { name: "Wed", Present: 220, Absent: 5, OnLeave: 15 },
-  { name: "Thu", Present: 225, Absent: 5, OnLeave: 10 },
-  { name: "Fri", Present: 230, Absent: 4, OnLeave: 6 },
-  { name: "Sat", Present: 150, Absent: 20, OnLeave: 70 },
-];
+interface AttendanceTrend {
+  date: string;
+  present: number;
+  halfDay: number;
+  absent: number;
+}
+
+interface DashboardStats {
+  totalEmployees: number;
+  activeEmployees: number;
+  presentToday: number;
+  absentToday: number;
+  attendancePercentage: number;
+  monthlyPayroll: number;
+  attendanceTrend: AttendanceTrend[];
+}
 
 const Dashboard = () => {
-  const [stats, setStats] = useState<any>(null);
+  const [stats, setStats] =
+    useState<DashboardStats | null>(null);
+
   const navigate = useNavigate();
 
   useEffect(() => {
     const fetchStats = async () => {
       try {
-        const data = await getDashboardStats();
-        setStats(data.data);
+        const response =
+          await getDashboardStats();
+
+        setStats(response.data);
       } catch (error) {
-        console.error(error);
-        // Fallback mock stats if backend is unavailable so the UI can still be previewed
-        setStats({
-          totalEmployees: 245,
-          presentToday: 230,
-        });
+        console.error(
+          "Failed to fetch dashboard stats:",
+          error
+        );
       }
     };
+
     fetchStats();
   }, []);
 
   if (!stats) {
     return (
       <AdminLayout>
-        <Typography variant="h5">Loading...</Typography>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            minHeight: "300px",
+          }}
+        >
+          <Typography
+            variant="body1"
+            color="text.secondary"
+          >
+            Loading dashboard...
+          </Typography>
+        </Box>
       </AdminLayout>
     );
   }
 
+  /*
+   * Format database date into a readable
+   * dashboard date.
+   *
+   * Example:
+   * 2026-08-21 → 21 Aug
+   */
+  const formatChartDate = (
+    date: string
+  ) => {
+    const parsedDate = new Date(
+      `${date}T00:00:00`
+    );
+
+    return parsedDate.toLocaleDateString(
+      "en-IN",
+      {
+        day: "2-digit",
+        month: "short",
+      }
+    );
+  };
+
+  const chartData =
+    stats.attendanceTrend.map(
+      (item) => ({
+        date: formatChartDate(
+          item.date
+        ),
+        Present: item.present,
+        "Half Day": item.halfDay,
+        Absent: item.absent,
+      })
+    );
+
+  /*
+   * Dashboard cards
+   */
   const cards = [
     {
       title: "TOTAL EMPLOYEES",
       value: stats.totalEmployees,
-      icon: <PeopleIcon sx={{ color: "#ffffff", fontSize: 20 }} />,
+      icon: (
+        <PeopleIcon
+          sx={{
+            color: "#ffffff",
+            fontSize: 20,
+          }}
+        />
+      ),
     },
     {
-      title: "ACTIVE EMPLOYEES",
-      value: stats.presentToday, // Using presentToday as active/present today
-      icon: <PeopleIcon sx={{ color: "#ffffff", fontSize: 20 }} />,
+      title: "TOTAL PRESENT TODAY",
+      value: stats.presentToday,
+      icon: (
+        <EventAvailableIcon
+          sx={{
+            color: "#ffffff",
+            fontSize: 20,
+          }}
+        />
+      ),
     },
     {
-      title: "ON LEAVE TODAY",
-      value: 5, // Mock data based on screenshot
-      icon: <AssignmentIcon sx={{ color: "#ffffff", fontSize: 20 }} />,
+      title: "TOTAL ABSENT TODAY",
+      value: stats.absentToday,
+      icon: (
+        <EventBusyIcon
+          sx={{
+            color: "#ffffff",
+            fontSize: 20,
+          }}
+        />
+      ),
     },
   ];
 
   return (
     <AdminLayout>
-      <Box sx={{ display: "flex", flexDirection: "column", height: "100%", width: "100%", minHeight: 0 }}>
-        
-        {/* KPI Cards */}
+      <Box
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          width: "100%",
+          minHeight: 0,
+        }}
+      >
+        {/* =====================================================
+            KPI CARDS
+        ===================================================== */}
+
         <Box
           sx={{
             display: "grid",
@@ -105,10 +203,14 @@ const Dashboard = () => {
               sx={{
                 p: 2.5,
                 borderRadius: 3,
-                backgroundColor: "rgba(255, 255, 255, 0.45)",
-                backdropFilter: "blur(12px)",
-                border: "1px solid rgba(255, 255, 255, 0.6)",
-                boxShadow: "0 4px 24px rgba(0,0,0,0.05)",
+                backgroundColor:
+                  "rgba(255, 255, 255, 0.45)",
+                backdropFilter:
+                  "blur(12px)",
+                border:
+                  "1px solid rgba(255, 255, 255, 0.6)",
+                boxShadow:
+                  "0 4px 24px rgba(0,0,0,0.05)",
                 display: "flex",
                 flexDirection: "column",
                 position: "relative",
@@ -116,11 +218,24 @@ const Dashboard = () => {
             >
               <Typography
                 variant="overline"
-                sx={{ fontWeight: 700, color: "#4b5563", mb: 0, letterSpacing: "0.5px", lineHeight: 1.5 }}
+                sx={{
+                  fontWeight: 700,
+                  color: "#4b5563",
+                  mb: 0,
+                  letterSpacing: "0.5px",
+                  lineHeight: 1.5,
+                }}
               >
                 {card.title}
               </Typography>
-              <Typography variant="h4" sx={{ fontWeight: 700, color: "#111827" }}>
+
+              <Typography
+                variant="h4"
+                sx={{
+                  fontWeight: 700,
+                  color: "#111827",
+                }}
+              >
                 {card.value}
               </Typography>
 
@@ -143,20 +258,44 @@ const Dashboard = () => {
           ))}
         </Box>
 
-        {/* Quick Actions */}
+        {/* =====================================================
+            QUICK ACTIONS
+        ===================================================== */}
+
         <Box sx={{ mb: 2 }}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1, color: "#111827" }}>
+          <Typography
+            variant="subtitle1"
+            sx={{
+              fontWeight: 700,
+              mb: 1,
+              color: "#111827",
+            }}
+          >
             Quick Actions
           </Typography>
-          <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap" }}>
+
+          <Box
+            sx={{
+              display: "flex",
+              gap: 1.5,
+              flexWrap: "wrap",
+            }}
+          >
             <Button
               variant="outlined"
-              startIcon={<AddIcon fontSize="small" />}
-              onClick={() => navigate("/employees")}
+              startIcon={
+                <AddIcon fontSize="small" />
+              }
+              onClick={() =>
+                navigate("/employees")
+              }
               sx={{
-                backgroundColor: "rgba(17, 94, 89, 0.85)",
-                backdropFilter: "blur(8px)",
-                border: "1px solid rgba(17, 94, 89, 0.3)",
+                backgroundColor:
+                  "rgba(17, 94, 89, 0.85)",
+                backdropFilter:
+                  "blur(8px)",
+                border:
+                  "1px solid rgba(17, 94, 89, 0.3)",
                 color: "#ffffff",
                 borderRadius: 2,
                 px: 2.5,
@@ -164,24 +303,36 @@ const Dashboard = () => {
                 fontSize: "0.85rem",
                 textTransform: "none",
                 fontWeight: 600,
-                boxShadow: "0 4px 12px rgba(17, 94, 89, 0.2)",
+                boxShadow:
+                  "0 4px 12px rgba(17, 94, 89, 0.2)",
                 "&:hover": {
-                  backgroundColor: "rgba(17, 94, 89, 0.95)",
-                  borderColor: "rgba(17, 94, 89, 0.5)",
-                  boxShadow: "0 6px 16px rgba(17, 94, 89, 0.3)",
+                  backgroundColor:
+                    "rgba(17, 94, 89, 0.95)",
+                  borderColor:
+                    "rgba(17, 94, 89, 0.5)",
+                  boxShadow:
+                    "0 6px 16px rgba(17, 94, 89, 0.3)",
                 },
               }}
             >
               Add New Employee
             </Button>
+
             <Button
               variant="outlined"
-              startIcon={<CalculateIcon fontSize="small" />}
-              onClick={() => navigate("/payroll")}
+              startIcon={
+                <CalculateIcon fontSize="small" />
+              }
+              onClick={() =>
+                navigate("/payroll")
+              }
               sx={{
-                backgroundColor: "rgba(17, 94, 89, 0.85)",
-                backdropFilter: "blur(8px)",
-                border: "1px solid rgba(17, 94, 89, 0.3)",
+                backgroundColor:
+                  "rgba(17, 94, 89, 0.85)",
+                backdropFilter:
+                  "blur(8px)",
+                border:
+                  "1px solid rgba(17, 94, 89, 0.3)",
                 color: "#ffffff",
                 borderRadius: 2,
                 px: 2.5,
@@ -189,11 +340,15 @@ const Dashboard = () => {
                 fontSize: "0.85rem",
                 textTransform: "none",
                 fontWeight: 600,
-                boxShadow: "0 4px 12px rgba(17, 94, 89, 0.2)",
+                boxShadow:
+                  "0 4px 12px rgba(17, 94, 89, 0.2)",
                 "&:hover": {
-                  backgroundColor: "rgba(17, 94, 89, 0.95)",
-                  borderColor: "rgba(17, 94, 89, 0.5)",
-                  boxShadow: "0 6px 16px rgba(17, 94, 89, 0.3)",
+                  backgroundColor:
+                    "rgba(17, 94, 89, 0.95)",
+                  borderColor:
+                    "rgba(17, 94, 89, 0.5)",
+                  boxShadow:
+                    "0 6px 16px rgba(17, 94, 89, 0.3)",
                 },
               }}
             >
@@ -202,55 +357,162 @@ const Dashboard = () => {
           </Box>
         </Box>
 
-        {/* Daily Attendance Trends Chart */}
+        {/* =====================================================
+            DAILY ATTENDANCE
+        ===================================================== */}
+
         <Paper
           elevation={0}
           sx={{
             p: 2.5,
             borderRadius: 3,
-            backgroundColor: "rgba(255, 255, 255, 0.45)",
-            backdropFilter: "blur(12px)",
-            border: "1px solid rgba(255, 255, 255, 0.6)",
-            boxShadow: "0 4px 24px rgba(0,0,0,0.05)",
+            backgroundColor:
+              "rgba(255, 255, 255, 0.45)",
+            backdropFilter:
+              "blur(12px)",
+            border:
+              "1px solid rgba(255, 255, 255, 0.6)",
+            boxShadow:
+              "0 4px 24px rgba(0,0,0,0.05)",
             position: "relative",
             display: "flex",
             flexDirection: "column",
-            flexGrow: 1,
-            minHeight: 0,
+            minHeight: 420,
           }}
         >
-          <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1.5, color: "#111827", flexShrink: 0 }}>
+          <Typography
+            variant="subtitle2"
+            sx={{
+              fontWeight: 700,
+              mb: 1.5,
+              color: "#111827",
+              flexShrink: 0,
+            }}
+          >
             Daily Attendance
           </Typography>
-          <Box sx={{ width: "100%", flexGrow: 1, minHeight: 0 }}>
-            <ResponsiveContainer width="100%" height="100%">
+
+          <Typography
+            variant="body2"
+            sx={{
+              color: "#6b7280",
+              mb: 2,
+            }}
+          >
+            Attendance for the last 7 days
+          </Typography>
+
+          <Box
+            sx={{
+              width: "100%",
+              flexGrow: 1,
+              minHeight: 320,
+            }}
+          >
+            <ResponsiveContainer
+              width="100%"
+              height="100%"
+            >
               <BarChart
                 data={chartData}
-                margin={{ top: 20, right: 30, left: 0, bottom: 5 }}
+                margin={{
+                  top: 20,
+                  right: 20,
+                  left: 0,
+                  bottom: 10,
+                }}
                 barGap={4}
               >
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#6b7280', fontSize: 14 }} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fill: '#6b7280', fontSize: 14 }} dx={-10} />
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  vertical={false}
+                  stroke="#e5e7eb"
+                />
+
+                <XAxis
+                  dataKey="date"
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{
+                    fill: "#6b7280",
+                    fontSize: 13,
+                  }}
+                  dy={10}
+                />
+
+                <YAxis
+                  allowDecimals={false}
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{
+                    fill: "#6b7280",
+                    fontSize: 13,
+                  }}
+                  dx={-10}
+                />
+
                 <Tooltip
-                  cursor={{ fill: 'rgba(0,0,0,0.05)' }}
-                  contentStyle={{ borderRadius: 8, border: '1px solid #e5e7eb', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }}
-                  itemStyle={{ color: '#111827', fontWeight: 600 }}
+                  cursor={{
+                    fill: "rgba(0,0,0,0.05)",
+                  }}
+                  contentStyle={{
+                    borderRadius: 8,
+                    border:
+                      "1px solid #e5e7eb",
+                    boxShadow:
+                      "0 4px 12px rgba(0,0,0,0.1)",
+                  }}
                 />
-                <Legend 
-                  verticalAlign="top" 
-                  align="right" 
-                  iconType="square" 
-                  wrapperStyle={{ top: -50, right: 0 }} 
+
+                <Legend
+                  verticalAlign="top"
+                  align="right"
+                  iconType="square"
+                  wrapperStyle={{
+                    top: -45,
+                    right: 0,
+                  }}
                 />
-                <Bar dataKey="Present" fill="#115e59" radius={[4, 4, 0, 0]} maxBarSize={40} />
-                <Bar dataKey="Absent" fill="#86efac" radius={[4, 4, 0, 0]} maxBarSize={40} />
-                <Bar dataKey="OnLeave" name="On Leave" fill="#0d9488" radius={[4, 4, 0, 0]} maxBarSize={40} />
+
+                <Bar
+                  dataKey="Present"
+                  fill="#115e59"
+                  radius={[
+                    4,
+                    4,
+                    0,
+                    0,
+                  ]}
+                  maxBarSize={35}
+                />
+
+                <Bar
+                  dataKey="Half Day"
+                  fill="#0d9488"
+                  radius={[
+                    4,
+                    4,
+                    0,
+                    0,
+                  ]}
+                  maxBarSize={35}
+                />
+
+                <Bar
+                  dataKey="Absent"
+                  fill="#86efac"
+                  radius={[
+                    4,
+                    4,
+                    0,
+                    0,
+                  ]}
+                  maxBarSize={35}
+                />
               </BarChart>
             </ResponsiveContainer>
           </Box>
         </Paper>
-
       </Box>
     </AdminLayout>
   );

@@ -100,3 +100,11 @@ export const getMonthlyAttendance =
 
     return response.data;
   };
+
+  export const syncAttendanceMachine = async () => {
+  const response = await api.post(
+    "/attendance-machine/sync"
+  );
+
+  return response.data;
+};

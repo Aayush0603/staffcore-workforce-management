@@ -21,7 +21,8 @@ import salaryStructureRoutes from "./routes/salaryStructure.routes";
 import payrollAdjustmentRoutes from "./routes/payrollAdjustment.routes";
 import payrollExportRoutes from "./routes/payrollExport.routes";
 import organizationRoutes from "./routes/organization.routes";
-
+import notificationRoutes from "./routes/notification.routes";
+import attendanceMachineRoutes from "./routes/attendanceMachine.routes";
 
 const app = express();
 
@@ -52,6 +53,8 @@ app.use("/api/salary-structures",salaryStructureRoutes);
 app.use("/api/payroll-adjustments",payrollAdjustmentRoutes);
 app.use("/api/payroll/export",payrollExportRoutes);
 app.use("/api/organization",organizationRoutes);
+app.use("/api/notifications", notificationRoutes);
+app.use("/api/attendance-machine", attendanceMachineRoutes);
 
 
 app.use(

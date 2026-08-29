@@ -283,23 +283,46 @@ const Login = () => {
                   </InputAdornment>
                 }
                 sx={{
-                  color: "#ffffff",
-                  backgroundColor: "rgba(255, 255, 255, 0.05)",
-                  borderRadius: 2,
-                  "& input": {
-                    color: "#ffffff",
-                  },
-                  "& .MuiOutlinedInput-notchedOutline": {
-                    borderColor: "rgba(255, 255, 255, 0.4)",
-                  },
-                  "&:hover .MuiOutlinedInput-notchedOutline": {
-                    borderColor: "rgba(255, 255, 255, 0.8)",
-                  },
-                  "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
-                    borderColor: "#ffffff",
-                    borderWidth: "2px",
-                  },
-                }}
+  color: "#ffffff",
+  backgroundColor: "rgba(255, 255, 255, 0.04)",
+  borderRadius: 2,
+
+  "& input": {
+    color: "#ffffff",
+    caretColor: "#ffffff",
+
+    "&:-webkit-autofill": {
+      WebkitBoxShadow: "0 0 0 1000px #101a2d inset",
+      WebkitTextFillColor: "#ffffff",
+      caretColor: "#ffffff",
+      borderRadius: "8px",
+      transition: "background-color 9999s ease-in-out 0s",
+    },
+
+    "&:-webkit-autofill:hover": {
+      WebkitBoxShadow: "0 0 0 1000px #101a2d inset",
+      WebkitTextFillColor: "#ffffff",
+    },
+
+    "&:-webkit-autofill:focus": {
+      WebkitBoxShadow: "0 0 0 1000px #101a2d inset",
+      WebkitTextFillColor: "#ffffff",
+    },
+  },
+
+  "& .MuiOutlinedInput-notchedOutline": {
+    borderColor: "rgba(255, 255, 255, 0.35)",
+  },
+
+  "&:hover .MuiOutlinedInput-notchedOutline": {
+    borderColor: "rgba(255, 255, 255, 0.8)",
+  },
+
+  "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
+    borderColor: "#10b981",
+    borderWidth: "2px",
+  },
+}}
               />
             </FormControl>
 
@@ -335,23 +358,46 @@ const Login = () => {
                   </InputAdornment>
                 }
                 sx={{
-                  color: "#ffffff",
-                  backgroundColor: "rgba(255, 255, 255, 0.05)",
-                  borderRadius: 2,
-                  "& input": {
-                    color: "#ffffff",
-                  },
-                  "& .MuiOutlinedInput-notchedOutline": {
-                    borderColor: "rgba(255, 255, 255, 0.4)",
-                  },
-                  "&:hover .MuiOutlinedInput-notchedOutline": {
-                    borderColor: "rgba(255, 255, 255, 0.8)",
-                  },
-                  "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
-                    borderColor: "#ffffff",
-                    borderWidth: "2px",
-                  },
-                }}
+  color: "#ffffff",
+  backgroundColor: "rgba(255, 255, 255, 0.04)",
+  borderRadius: 2,
+
+  "& input": {
+    color: "#ffffff",
+    caretColor: "#ffffff",
+
+    "&:-webkit-autofill": {
+      WebkitBoxShadow: "0 0 0 1000px #101a2d inset",
+      WebkitTextFillColor: "#ffffff",
+      caretColor: "#ffffff",
+      borderRadius: "8px",
+      transition: "background-color 9999s ease-in-out 0s",
+    },
+
+    "&:-webkit-autofill:hover": {
+      WebkitBoxShadow: "0 0 0 1000px #101a2d inset",
+      WebkitTextFillColor: "#ffffff",
+    },
+
+    "&:-webkit-autofill:focus": {
+      WebkitBoxShadow: "0 0 0 1000px #101a2d inset",
+      WebkitTextFillColor: "#ffffff",
+    },
+  },
+
+  "& .MuiOutlinedInput-notchedOutline": {
+    borderColor: "rgba(255, 255, 255, 0.35)",
+  },
+
+  "&:hover .MuiOutlinedInput-notchedOutline": {
+    borderColor: "rgba(255, 255, 255, 0.8)",
+  },
+
+  "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
+    borderColor: "#10b981",
+    borderWidth: "2px",
+  },
+}}
               />
             </FormControl>
 

@@ -971,22 +971,73 @@ export const getSalarySlips = async (
   try {
     const result = await pool.query(`
       SELECT
-  p.id,
-  p.payroll_month,
-  p.payroll_year,
-  p.net_salary,
-  e.employee_code,
-  e.full_name,
-  e.designation
-FROM payroll p
-JOIN employees e
-  ON p.employee_id = e.id
-ORDER BY p.id DESC
+        p.id,
+        p.employee_id,
+
+        p.payroll_month,
+        p.payroll_year,
+
+        p.gross_salary,
+
+        p.present_days,
+        p.half_days,
+        p.paid_leaves,
+        p.payable_days,
+
+        p.fine_minutes,
+        p.overtime_hours,
+
+        p.basic,
+        p.hra,
+        p.other_allowance,
+
+        p.earned_basic,
+        p.earned_hra,
+        p.earned_allowance,
+
+        p.bonus,
+        p.special_allowance,
+
+        p.system_overtime,
+
+        p.pf,
+        p.pt,
+        p.lic,
+        p.advance_amount,
+        p.electricity_bill,
+        p.salary_structure_deduction,
+        p.system_fine,
+
+        p.total_earnings,
+        p.total_deductions,
+
+        p.net_pay_amount,
+        p.net_salary,
+
+        e.employee_code,
+        e.full_name,
+        e.designation,
+
+        d.name AS department
+
+      FROM payroll p
+
+      JOIN employees e
+        ON p.employee_id = e.id
+
+      LEFT JOIN departments d
+        ON e.department_id = d.id
+
+      ORDER BY
+        p.payroll_year DESC,
+        p.payroll_month DESC,
+        e.full_name ASC
     `);
 
     res.status(200).json({
       success: true,
-      data: result.rows
+      count: result.rows.length,
+      data: result.rows,
     });
 
   } catch (error) {
@@ -994,7 +1045,7 @@ ORDER BY p.id DESC
 
     res.status(500).json({
       success: false,
-      message: "Failed to fetch salary slips"
+      message: "Failed to fetch salary slips",
     });
   }
 };

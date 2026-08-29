@@ -14,6 +14,11 @@ import {
   resolveEmployeeShiftWithClient,
 } from "./shiftResolution.service";
 
+import {
+  calculateWorkedHours,
+  calculateAttendanceFromHours,
+} from "../attendance/attendanceCalculation.service";
+
 /*
  * Parse an ISO timestamp into milliseconds.
  */
@@ -41,25 +46,6 @@ function getDatePart(
   return transactionTime.substring(
     0,
     10
-  );
-}
-
-/*
- * Calculate actual elapsed hours.
- */
-function calculateHours(
-  checkIn: string,
-  checkOut: string
-): number {
-  const start =
-    getTimestamp(checkIn);
-
-  const end =
-    getTimestamp(checkOut);
-
-  return (
-    (end - start) /
-    (1000 * 60 * 60)
   );
 }
 
@@ -98,30 +84,6 @@ function removeDuplicates(
 }
 
 /*
- * Calculate attendance status.
- */
-function calculateAttendanceStatus(
-  totalHours: number,
-  requiredHours: number
-): AttendanceStatus {
-  if (
-    totalHours >= requiredHours
-  ) {
-    return "PRESENT";
-  }
-
-  if (totalHours >= 4) {
-    return "HALF_DAY";
-  }
-
-  if (totalHours > 0) {
-    return "ABSENT";
-  }
-
-  return "UNMARKED";
-}
-
-/*
  * Create a completed attendance record
  * from an aggregated work period.
  */
@@ -136,23 +98,11 @@ function createAttendanceRecord(
   totalHours: number,
   requiredHours: number
 ): ProcessedAttendance {
-  const roundedTotalHours =
-    Number(
-      totalHours.toFixed(2)
-    );
-
-  const overtimeHours =
-    Math.max(
-      roundedTotalHours -
-        requiredHours,
-      0
-    );
-
-  const attendanceStatus =
-    calculateAttendanceStatus(
-      roundedTotalHours,
-      requiredHours
-    );
+  const calculation =
+  calculateAttendanceFromHours(
+    totalHours,
+    requiredHours
+  );
 
   return {
     employeeId,
@@ -170,16 +120,16 @@ function createAttendanceRecord(
     checkOut,
 
     totalHours:
-      roundedTotalHours,
+      calculation.totalHours,
 
-    requiredHours,
+    requiredHours:
+      calculation.requiredHours,
 
     overtimeHours:
-      Number(
-        overtimeHours.toFixed(2)
-      ),
+      calculation.overtimeHours,
 
-    attendanceStatus,
+    attendanceStatus:
+      calculation.status,
 
     processingStatus:
       "PROCESSED",
@@ -610,11 +560,15 @@ async function processEmployeeTransactions(
     /*
      * Calculate the completed punch pair.
      */
-    const pairHours =
-      calculateHours(
-        checkIn.transactionTime,
-        checkOut.transactionTime
-      );
+const pairHours =
+  calculateWorkedHours(
+    new Date(
+      checkIn.transactionTime
+    ),
+    new Date(
+      checkOut.transactionTime
+    )
+  );
 
     /*
      * Ignore invalid negative/zero

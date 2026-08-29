@@ -9,50 +9,60 @@ const AdminLayout = ({
   children: React.ReactNode;
 }) => {
   return (
-    <Box sx={{ 
-      display: "flex",
-      height: "100vh",
-      overflow: "hidden",
-      background: "linear-gradient(135deg, #f0fdf4 0%, #e0f2fe 50%, #f1f5f9 100%)",
-    }}>
-
+    <Box
+      sx={{
+        display: "flex",
+        width: "100%",
+        minHeight: "100vh",
+        background:
+          "linear-gradient(135deg, #f0fdf4 0%, #e0f2fe 50%, #f1f5f9 100%)",
+      }}
+    >
+      {/* Top Navbar */}
       <Navbar />
 
+      {/* Left Sidebar */}
       <Sidebar />
 
+      {/* Main Content */}
       <Box
         component="main"
         sx={{
           flexGrow: 1,
+          minWidth: 0,
+          minHeight: "100vh",
           backgroundColor: "#F8FAFC",
-          height: "100vh",
-          display: "flex",
-          flexDirection: "column",
           boxSizing: "border-box",
-          pt: "80px", // 64px navbar + 16px gap
-          pb: 2,
+
+          // Space for the fixed navbar
+          pt: "80px",
+
+          pb: 3,
+
           px: {
             xs: 2,
             sm: 3,
+            md: 4,
           },
+
+          // Allow long pages to scroll
           overflowY: "auto",
+          overflowX: "hidden",
+
+          scrollBehavior: "smooth",
         }}
       >
         <Box
           sx={{
-            display: "flex",
-            flexDirection: "column",
-            flexGrow: 1,
-            maxWidth: "100%",
-            mx: 0,
             width: "100%",
-            minHeight: 0,
+            maxWidth: "100%",
+            minHeight: "calc(100vh - 104px)",
+            boxSizing: "border-box",
           }}
         >
           {children}
         </Box>
       </Box>
-
     </Box>
   );
 };

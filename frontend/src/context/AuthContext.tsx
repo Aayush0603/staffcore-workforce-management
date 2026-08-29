@@ -1,43 +1,150 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useState,
 } from "react";
 
-import type { ReactNode } from "react";
+import {
+  getCurrentUser,
+} from "../services/authService";
+
+import type {
+  AuthUser,
+} from "../services/authService";
 
 interface AuthContextType {
   isAuthenticated: boolean;
-  login: (token: string) => void;
+  user: AuthUser | null;
+  loading: boolean;
+  login: (
+    token: string
+  ) => Promise<void>;
   logout: () => void;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext =
-  createContext<AuthContextType | null>(null);
+  createContext<AuthContextType | undefined>(
+    undefined
+  );
 
 export const AuthProvider = ({
   children,
 }: {
-  children: ReactNode;
+  children: React.ReactNode;
 }) => {
-
   const [isAuthenticated, setIsAuthenticated] =
     useState(
       !!localStorage.getItem("token")
     );
 
-  const login = (token: string) => {
+  const [user, setUser] =
+    useState<AuthUser | null>(null);
+
+  const [loading, setLoading] =
+    useState(true);
+
+  /*
+   * Load current user whenever an existing
+   * JWT token is found.
+   */
+  const loadCurrentUser =
+    async () => {
+      const token =
+        localStorage.getItem("token");
+
+      if (!token) {
+        setUser(null);
+        setIsAuthenticated(false);
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const response =
+          await getCurrentUser();
+
+        setUser(response.data);
+        setIsAuthenticated(true);
+      } catch (error) {
+        console.error(
+          "Failed to load current user:",
+          error
+        );
+
+        localStorage.removeItem(
+          "token"
+        );
+
+        setUser(null);
+        setIsAuthenticated(false);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+  useEffect(() => {
+    loadCurrentUser();
+  }, []);
+
+  /*
+   * Login
+   */
+  const login = async (
+    token: string
+  ) => {
     localStorage.setItem(
       "token",
       token
     );
 
     setIsAuthenticated(true);
+
+    /*
+     * Fetch the complete profile
+     * immediately after login.
+     */
+    try {
+      const response =
+        await getCurrentUser();
+
+      setUser(response.data);
+    } catch (error) {
+      console.error(
+        "Failed to load user after login:",
+        error
+      );
+    }
   };
 
-  const logout = () => {
-    localStorage.removeItem("token");
+  /*
+   * Refresh user information.
+   */
+  const refreshUser = async () => {
+    try {
+      const response =
+        await getCurrentUser();
 
+      setUser(response.data);
+      setIsAuthenticated(true);
+    } catch (error) {
+      console.error(
+        "Failed to refresh user:",
+        error
+      );
+    }
+  };
+
+  /*
+   * Logout
+   */
+  const logout = () => {
+    localStorage.removeItem(
+      "token"
+    );
+
+    setUser(null);
     setIsAuthenticated(false);
   };
 
@@ -45,8 +152,11 @@ export const AuthProvider = ({
     <AuthContext.Provider
       value={{
         isAuthenticated,
+        user,
+        loading,
         login,
         logout,
+        refreshUser,
       }}
     >
       {children}
@@ -55,5 +165,14 @@ export const AuthProvider = ({
 };
 
 export const useAuth = () => {
-  return useContext(AuthContext)!;
+  const context =
+    useContext(AuthContext);
+
+  if (!context) {
+    throw new Error(
+      "useAuth must be used within AuthProvider"
+    );
+  }
+
+  return context;
 };

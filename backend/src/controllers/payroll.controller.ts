@@ -1,100 +1,298 @@
 import { Request, Response } from "express";
 import pool from "../config/db";
 
-
 export const generatePayroll = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
-
     const { month, year } = req.body;
 
-    const currentDate =
-  new Date();
+    const payrollMonth = Number(month);
+    const payrollYear = Number(year);
 
-const currentMonth =
-  currentDate.getMonth() + 1;
-
-const currentYear =
-  currentDate.getFullYear();
-
-if (
-  Number(year) > currentYear ||
-  (
-    Number(year) === currentYear &&
-    Number(month) > currentMonth
-  )
-) {
-  res.status(400).json({
-    success: false,
-    message:
-      "Future payroll generation is not allowed",
-  });
-  return;
-}
-
-    const existingPayroll =
-      await pool.query(
-        `
-        SELECT id
-        FROM payroll
-        WHERE payroll_month = $1
-        AND payroll_year = $2
-        LIMIT 1
-        `,
-        [month, year]
-      );
-
-    if (existingPayroll.rows.length > 0) {
+    if (
+      !Number.isInteger(payrollMonth) ||
+      payrollMonth < 1 ||
+      payrollMonth > 12 ||
+      !Number.isInteger(payrollYear)
+    ) {
       res.status(400).json({
         success: false,
-        message:
-          "Payroll already generated for this month",
+        message: "Invalid month or year",
       });
       return;
     }
 
+    /*
+     * Payroll can only be generated for the current
+     * month or a previous month.
+     */
+    const currentDate = new Date();
+
+    const currentMonth =
+      currentDate.getMonth() + 1;
+
+    const currentYear =
+      currentDate.getFullYear();
+
+    if (
+      payrollYear > currentYear ||
+      (
+        payrollYear === currentYear &&
+        payrollMonth > currentMonth
+      )
+    ) {
+      res.status(400).json({
+        success: false,
+        message:
+          "Future payroll generation is not allowed",
+      });
+      return;
+    }
+
+    /*
+     * Calculate the calendar boundaries of the
+     * selected payroll month.
+     */
+    const firstDayOfMonth = new Date(
+      payrollYear,
+      payrollMonth - 1,
+      1
+    );
+
+    const lastDayOfMonth = new Date(
+      payrollYear,
+      payrollMonth,
+      0
+    );
+
+    const daysInMonth =
+      lastDayOfMonth.getDate();
+
+
+
+    /*
+     * Only active employees are considered.
+     *
+     * Joining/leaving dates are handled below
+     * when calculating each employee's eligible
+     * payroll period.
+     */
     const employeesResult =
-      await pool.query(`
+      await pool.query(
+        `
         SELECT *
         FROM employees
         WHERE status = 'ACTIVE'
         ORDER BY full_name
-      `);
+        `
+      );
 
     const employees =
       employeesResult.rows;
 
-      let generatedCount = 0;
+    let generatedCount = 0;
+
+    const skippedEmployees: {
+      employee_id: number;
+      employee_code: string;
+      full_name: string;
+      reason: string;
+    }[] = [];
 
     for (const employee of employees) {
 
-    const salaryResult = await pool.query(
+
+
+      /*
+ * Prevent duplicate payroll for this employee
+ * and payroll period.
+ *
+ * Payroll generation is employee-specific.
+ * Other employees may still need payroll generated
+ * for the same month.
+ */
+const existingEmployeePayroll =
+  await pool.query(
     `
-    SELECT *
-    FROM salary_structures
+    SELECT id
+    FROM payroll
     WHERE employee_id = $1
-    AND effective_from <=
-(
-  MAKE_DATE(
-    $2::int,
-    $3::int,
-    1
-  )
-  + INTERVAL '1 month'
-  - INTERVAL '1 day'
-)
-    ORDER BY effective_from DESC
+    AND payroll_month = $2
+    AND payroll_year = $3
     LIMIT 1
     `,
     [
       employee.id,
-      Number(year),
-      Number(month),
+      payrollMonth,
+      payrollYear,
     ]
   );
-      if (salaryResult.rows.length === 0) {
+
+if (existingEmployeePayroll.rows.length > 0) {
+  skippedEmployees.push({
+    employee_id: employee.id,
+    employee_code:
+      employee.employee_code,
+    full_name:
+      employee.full_name,
+    reason:
+      "Payroll already generated for this employee and month",
+  });
+
+  continue;
+}
+
+      /*
+       * ----------------------------------------------------
+       * 1. Determine employee's eligible employment period
+       * ----------------------------------------------------
+       */
+
+      const joiningDate =
+        employee.joining_date
+          ? new Date(employee.joining_date)
+          : null;
+
+      const leavingDate =
+        employee.leaving_date
+          ? new Date(employee.leaving_date)
+          : null;
+
+      /*
+       * If the employee joined after the end of
+       * the payroll month, they are not eligible.
+       */
+      if (
+        joiningDate &&
+        joiningDate > lastDayOfMonth
+      ) {
+        skippedEmployees.push({
+          employee_id: employee.id,
+          employee_code:
+            employee.employee_code,
+          full_name:
+            employee.full_name,
+          reason:
+            "Employee joined after the selected payroll month",
+        });
+
+        continue;
+      }
+
+      /*
+       * If the employee left before the beginning
+       * of the payroll month, they are not eligible.
+       */
+      if (
+        leavingDate &&
+        leavingDate < firstDayOfMonth
+      ) {
+        skippedEmployees.push({
+          employee_id: employee.id,
+          employee_code:
+            employee.employee_code,
+          full_name:
+            employee.full_name,
+          reason:
+            "Employee left before the selected payroll month",
+        });
+
+        continue;
+      }
+
+      /*
+       * Effective employment start date.
+       */
+      const employmentStart =
+        joiningDate &&
+        joiningDate > firstDayOfMonth
+          ? joiningDate
+          : firstDayOfMonth;
+
+      /*
+       * Effective employment end date.
+       */
+      const employmentEnd =
+        leavingDate &&
+        leavingDate < lastDayOfMonth
+          ? leavingDate
+          : lastDayOfMonth;
+
+      /*
+       * Number of calendar days during which
+       * the employee was employed in this month.
+       */
+      const eligibleDays =
+        Math.floor(
+          (
+            employmentEnd.getTime() -
+            employmentStart.getTime()
+          ) /
+          (1000 * 60 * 60 * 24)
+        ) + 1;
+
+      if (eligibleDays <= 0) {
+        skippedEmployees.push({
+          employee_id: employee.id,
+          employee_code:
+            employee.employee_code,
+          full_name:
+            employee.full_name,
+          reason:
+            "No eligible employment days",
+        });
+
+        continue;
+      }
+
+      /*
+       * ----------------------------------------------------
+       * 2. Get applicable salary structure
+       * ----------------------------------------------------
+       *
+       * Latest salary structure effective on or before
+       * the end of the selected payroll month.
+       */
+      const salaryResult =
+        await pool.query(
+          `
+          SELECT *
+          FROM salary_structures
+          WHERE employee_id = $1
+          AND effective_from <=
+          (
+            MAKE_DATE(
+              $2::int,
+              $3::int,
+              1
+            )
+            + INTERVAL '1 month'
+            - INTERVAL '1 day'
+          )
+          ORDER BY effective_from DESC
+          LIMIT 1
+          `,
+          [
+            employee.id,
+            payrollYear,
+            payrollMonth,
+          ]
+        );
+
+      if (
+        salaryResult.rows.length === 0
+      ) {
+        skippedEmployees.push({
+          employee_id: employee.id,
+          employee_code:
+            employee.employee_code,
+          full_name:
+            employee.full_name,
+          reason:
+            "No salary structure found",
+        });
 
         continue;
       }
@@ -102,27 +300,43 @@ if (
       const salary =
         salaryResult.rows[0];
 
-        const adjustmentResult =
-  await pool.query(
-    `
-    SELECT *
-    FROM payroll_adjustments
-    WHERE employee_id = $1
-    AND payroll_month = $2
-    AND payroll_year = $3
-    ORDER BY id DESC
-    LIMIT 1
-    `,
-    [
-      employee.id,
-      month,
-      year,
-    ]
-  );
+      /*
+       * ----------------------------------------------------
+       * 3. Get payroll adjustments
+       * ----------------------------------------------------
+       */
+      const adjustmentResult =
+        await pool.query(
+          `
+          SELECT *
+          FROM payroll_adjustments
+          WHERE employee_id = $1
+          AND payroll_month = $2
+          AND payroll_year = $3
+          ORDER BY id DESC
+          LIMIT 1
+          `,
+          [
+            employee.id,
+            payrollMonth,
+            payrollYear,
+          ]
+        );
 
-const adjustment =
-  adjustmentResult.rows[0] || {};
+      const adjustment =
+        adjustmentResult.rows[0] || {};
 
+      /*
+       * ----------------------------------------------------
+       * 4. Get attendance for the employee
+       * ----------------------------------------------------
+       *
+       * Only attendance inside the employee's
+       * employment period is considered.
+       *
+       * Future attendance, UNMARKED and
+       * MISSING_CHECKOUT are not payable days.
+       */
       const attendanceResult =
         await pool.query(
           `
@@ -141,7 +355,17 @@ const adjustment =
             ) AS paid_leaves,
 
             COALESCE(
-              SUM(overtime_hours),
+              SUM(
+                CASE
+                  WHEN status NOT IN (
+                    'FUTURE',
+                    'UNMARKED',
+                    'MISSING_CHECKOUT'
+                  )
+                  THEN overtime_hours
+                  ELSE 0
+                END
+              ),
               0
             ) AS overtime_hours,
 
@@ -154,185 +378,335 @@ const adjustment =
 
           WHERE employee_id = $1
 
-          AND EXTRACT(
-            MONTH FROM attendance_date
-          ) = $2
+          AND attendance_date >= $2
 
-          AND EXTRACT(
-            YEAR FROM attendance_date
-          ) = $3
+          AND attendance_date <= $3
+
+          AND attendance_date >= $4
+
+          AND attendance_date <= $5
           `,
           [
             employee.id,
-            month,
-            year,
+
+            `${payrollYear}-${String(
+              payrollMonth
+            ).padStart(2, "0")}-01`,
+
+            `${payrollYear}-${String(
+              payrollMonth
+            ).padStart(2, "0")}-${String(
+              daysInMonth
+            ).padStart(2, "0")}`,
+
+            employmentStart,
+
+            employmentEnd,
           ]
         );
 
       const attendance =
         attendanceResult.rows[0];
 
-        const totalDays =
-  Number(attendance.present_days) +
-  Number(attendance.half_days) +
-  Number(attendance.paid_leaves);
+      /*
+       * ----------------------------------------------------
+       * 5. Attendance/payable days
+       * ----------------------------------------------------
+       *
+       * PRESENT     = 1
+       * HALF_DAY    = 0.5
+       * PAID_LEAVE  = 1
+       *
+       * ABSENT
+       * UNMARKED
+       * FUTURE
+       * MISSING_CHECKOUT
+       *
+       * are all 0 payable days.
+       */
+      const presentDays =
+        Number(
+          attendance.present_days || 0
+        );
 
-if (totalDays === 0) {
-  continue;
-}
+      const halfDays =
+        Number(
+          attendance.half_days || 0
+        );
 
-  const payableDays =
-  Number(attendance.present_days) +
-  Number(attendance.paid_leaves) +
-  (
-    Number(attendance.half_days) / 2
-  );
+      const paidLeaves =
+        Number(
+          attendance.paid_leaves || 0
+        );
 
-const overtimeHours =
-  Number(attendance.overtime_hours);
+      const payableDays =
+        presentDays +
+        paidLeaves +
+        halfDays / 2;
 
-const basic =
-  Number(
-    salary.basic_salary
-  );
+      /*
+       * Do not generate payroll for an employee
+       * who has absolutely no payable attendance
+       * or paid leave in the period.
+       */
+      if (payableDays <= 0) {
+        skippedEmployees.push({
+          employee_id: employee.id,
+          employee_code:
+            employee.employee_code,
+          full_name:
+            employee.full_name,
+          reason:
+            "No payable attendance or paid leave",
+        });
 
-const hra =
-  Number(
-    salary.hra || 0
-  );
+        continue;
+      }
 
-const otherAllowance =
-  Number(
-    salary.allowance || 0
-  );
+      /*
+       * ----------------------------------------------------
+       * 6. Attendance overtime and late minutes
+       * ----------------------------------------------------
+       */
+      const overtimeHours =
+        Number(
+          attendance.overtime_hours || 0
+        );
 
-const daysInMonth =
-  new Date(
-    Number(year),
-    Number(month),
-    0
-  ).getDate();
+      const fineMinutes =
+        Number(
+          attendance.fine_minutes || 0
+        );
 
-const grossSalary =
-  basic +
-  hra +
-  otherAllowance;
+      /*
+       * ----------------------------------------------------
+       * 7. Salary components
+       * ----------------------------------------------------
+       */
+      const basic =
+        Number(
+          salary.basic_salary || 0
+        );
 
-const oneDaySalary =
-  grossSalary /
-  daysInMonth;
+      const hra =
+        Number(
+          salary.hra || 0
+        );
 
-const earnedSalary =
-  oneDaySalary *
-  payableDays;
+      const otherAllowance =
+        Number(
+          salary.allowance || 0
+        );
 
-  const oneDayBasic =
-  basic / daysInMonth;
+      /*
+       * Gross monthly salary.
+       */
+      const grossSalary =
+        basic +
+        hra +
+        otherAllowance;
 
-const oneDayHra =
-  hra / daysInMonth;
+      /*
+       * ----------------------------------------------------
+       * 8. Regular salary proration
+       * ----------------------------------------------------
+       *
+       * Salary is earned only for payable days.
+       *
+       * The employee's joining/leaving period has
+       * already restricted the attendance period.
+       */
+      const oneDaySalary =
+        grossSalary /
+        daysInMonth;
 
-const oneDayAllowance =
-  otherAllowance / daysInMonth;
+      const earnedSalary =
+        oneDaySalary *
+        payableDays;
 
-const earnedBasic =
-  Number(
-    (oneDayBasic * payableDays).toFixed(2)
-  );
+      /*
+       * Individual earned components.
+       */
+      const oneDayBasic =
+        basic /
+        daysInMonth;
 
-const earnedHra =
-  Number(
-    (oneDayHra * payableDays).toFixed(2)
-  );
+      const oneDayHra =
+        hra /
+        daysInMonth;
 
-const earnedAllowance =
-  Number(
-    (
-      oneDayAllowance * payableDays
-    ).toFixed(2)
-  );
+      const oneDayAllowance =
+        otherAllowance /
+        daysInMonth;
 
-const systemOvertime =
-  overtimeHours *
-  Number(salary.overtime_rate);
+      const earnedBasic =
+        Number(
+          (
+            oneDayBasic *
+            payableDays
+          ).toFixed(2)
+        );
 
-const systemFine =
-  Number(attendance.fine_minutes);
+      const earnedHra =
+        Number(
+          (
+            oneDayHra *
+            payableDays
+          ).toFixed(2)
+        );
 
-const electricityBill =
-  Number(
-    adjustment.electricity_bill || 0
-  );
+      const earnedAllowance =
+        Number(
+          (
+            oneDayAllowance *
+            payableDays
+          ).toFixed(2)
+        );
 
-const advanceAmount =
-  Number(
-    adjustment.advance_amount || 0
-  );
+      /*
+       * ----------------------------------------------------
+       * 9. Automatic overtime rate
+       * ----------------------------------------------------
+       *
+       * Gross monthly salary
+       * ÷ calendar days in month
+       * ÷ 8 hours
+       *
+       * The salary_structure.overtime_rate field
+       * is intentionally NOT used.
+       */
+      const hourlyRate =
+        grossSalary /
+        daysInMonth /
+        8;
 
-const bonus =
-  Number(
-    adjustment.bonus || 0
-  );
+      /*
+       * Overtime pay.
+       */
+      const systemOvertime =
+        Number(
+          (
+            overtimeHours *
+            hourlyRate
+          ).toFixed(2)
+        );
 
-const specialAllowance =
-  Number(
-    adjustment.special_allowance || 0
-  );
-const lic =
-  Number(
-    salary.lic || 0
-  );
-const pf =
-  Number(
-    salary.pf || 0
-  );
-const pt =
-  Number(
-    salary.pt || 0
-  );
+      /*
+       * ----------------------------------------------------
+       * 10. Late-minute deduction
+       * ----------------------------------------------------
+       *
+       * fine_minutes represents the total number
+       * of minutes the employee was late.
+       *
+       * Convert those minutes into hours and multiply
+       * by the normal hourly salary rate.
+       */
+      const systemFine =
+        Number(
+          (
+            hourlyRate *
+            (fineMinutes / 60)
+          ).toFixed(2)
+        );
 
-const totalEarnings =
-  earnedSalary +
-  systemOvertime +
-  bonus +
-  specialAllowance;
+      /*
+       * ----------------------------------------------------
+       * 11. Payroll adjustments
+       * ----------------------------------------------------
+       */
+      const electricityBill =
+        Number(
+          adjustment.electricity_bill || 0
+        );
 
-const salaryDeduction =
-  Number(salary.deduction || 0);
+      const advanceAmount =
+        Number(
+          adjustment.advance_amount || 0
+        );
 
-  console.log(
-  "Employee:",
-  employee.full_name
-);
+      const bonus =
+        Number(
+          adjustment.bonus || 0
+        );
 
-console.log(
-  "Salary Deduction:",
-  salaryDeduction
-);
+      const specialAllowance =
+        Number(
+          adjustment.special_allowance || 0
+        );
 
-const totalDeductions =
-  electricityBill +
-  lic +
-  pf +
-  advanceAmount +
-  pt +
-  systemFine +
-  salaryDeduction;
+      /*
+       * Salary structure deductions.
+       */
+      const lic =
+        Number(
+          salary.lic || 0
+        );
 
-const netPayAmount =
-  totalEarnings -
-  totalDeductions;
+      const pf =
+        Number(
+          salary.pf || 0
+        );
 
-const minusHra = 0;
-const plusOtDifference = 0;
+      const pt =
+        Number(
+          salary.pt || 0
+        );
 
-const netSalary =
-  netPayAmount -
-  minusHra +
-  plusOtDifference;
+      const salaryDeduction =
+        Number(
+          salary.deduction || 0
+        );
 
+      /*
+       * ----------------------------------------------------
+       * 12. Earnings
+       * ----------------------------------------------------
+       */
+      const totalEarnings =
+        earnedSalary +
+        systemOvertime +
+        bonus +
+        specialAllowance;
+
+      /*
+       * ----------------------------------------------------
+       * 13. Deductions
+       * ----------------------------------------------------
+       */
+      const totalDeductions =
+        electricityBill +
+        lic +
+        pf +
+        advanceAmount +
+        pt +
+        systemFine +
+        salaryDeduction;
+
+      /*
+       * ----------------------------------------------------
+       * 14. Net salary
+       * ----------------------------------------------------
+       */
+      const netPayAmount =
+        totalEarnings -
+        totalDeductions;
+
+      const minusHra = 0;
+
+      const plusOtDifference = 0;
+
+      const netSalary =
+        netPayAmount -
+        minusHra +
+        plusOtDifference;
+
+      /*
+       * ----------------------------------------------------
+       * 15. Insert payroll
+       * ----------------------------------------------------
+       */
       await pool.query(
-        
         `
         INSERT INTO payroll
         (
@@ -370,98 +744,173 @@ const netSalary =
           earned_allowance
         )
         VALUES
-(
-  $1,$2,$3,$4,$5,
-  $6,$7,$8,$9,$10,
-  $11,$12,$13,$14,$15,
-  $16,$17,$18,$19,$20,
-  $21,$22,$23,$24,$25,
-  $26,$27,$28,$29,$30,$31,$32
-)
+        (
+          $1,$2,$3,$4,$5,
+          $6,$7,$8,$9,$10,
+          $11,$12,$13,$14,$15,
+          $16,$17,$18,$19,$20,
+          $21,$22,$23,$24,$25,
+          $26,$27,$28,$29,$30,
+          $31,$32
+        )
         `,
         [
-  employee.id,
-  month,
-  year,
-  grossSalary,
-  payableDays,
+          employee.id,
+          payrollMonth,
+          payrollYear,
+          Number(
+            grossSalary.toFixed(2)
+          ),
+          Number(
+            payableDays.toFixed(2)
+          ),
 
-  Number(attendance.present_days),
-  Number(attendance.half_days),
-  Number(attendance.paid_leaves),
-  Number(attendance.fine_minutes),
+          presentDays,
+          halfDays,
+          paidLeaves,
+          fineMinutes,
 
-  overtimeHours,
-  basic,
-  hra,
-  otherAllowance,
-  systemOvertime,
-  bonus,
-  specialAllowance,
-  electricityBill,
-  lic,
-  pf,
-  advanceAmount,
-  pt,
-  systemFine,
-  salaryDeduction,
-  totalEarnings,
-  totalDeductions,
-  netPayAmount,
-  minusHra,
-  plusOtDifference,
-  netSalary,
-  earnedBasic,
-  earnedHra,
-  earnedAllowance,
-]
+          Number(
+            overtimeHours.toFixed(2)
+          ),
+
+          Number(
+            basic.toFixed(2)
+          ),
+
+          Number(
+            hra.toFixed(2)
+          ),
+
+          Number(
+            otherAllowance.toFixed(2)
+          ),
+
+          systemOvertime,
+
+          Number(
+            bonus.toFixed(2)
+          ),
+
+          Number(
+            specialAllowance.toFixed(2)
+          ),
+
+          Number(
+            electricityBill.toFixed(2)
+          ),
+
+          Number(
+            lic.toFixed(2)
+          ),
+
+          Number(
+            pf.toFixed(2)
+          ),
+
+          Number(
+            advanceAmount.toFixed(2)
+          ),
+
+          Number(
+            pt.toFixed(2)
+          ),
+
+          systemFine,
+
+          Number(
+            salaryDeduction.toFixed(2)
+          ),
+
+          Number(
+            totalEarnings.toFixed(2)
+          ),
+
+          Number(
+            totalDeductions.toFixed(2)
+          ),
+
+          Number(
+            netPayAmount.toFixed(2)
+          ),
+
+          minusHra,
+
+          plusOtDifference,
+
+          Number(
+            netSalary.toFixed(2)
+          ),
+
+          earnedBasic,
+
+          earnedHra,
+
+          earnedAllowance,
+        ]
       );
 
-generatedCount++;
-
+      generatedCount++;
     }
-    
+
+    /*
+     * ----------------------------------------------------
+     * 16. Final response
+     * ----------------------------------------------------
+     */
     if (generatedCount === 0) {
-  res.status(400).json({
-    success: false,
-    message:
-      "No attendance found for selected month",
-  });
-  return;
-}
+      res.status(400).json({
+        success: false,
+        message:
+          "No payroll could be generated for the selected month",
+        skippedEmployees,
+      });
+      return;
+    }
 
-res.status(201).json({
-  success: true,
-  message:
-    `Payroll generated for ${generatedCount} employees`,
-});
+    res.status(201).json({
+      success: true,
+      message:
+        `Payroll generated for ${generatedCount} employees`,
+      generatedCount,
+      skippedCount:
+        skippedEmployees.length,
+      skippedEmployees,
+    });
+
   } catch (error: any) {
+    console.error(
+      "Payroll Generation Error:",
+      error
+    );
 
-  console.error(
-    "Payroll Generation Error:",
-    error
-  );
-
-  res.status(500).json({
-    success: false,
-    message:
-      error?.message ||
-      "Payroll generation failed",
-  });
-
-}
+    res.status(500).json({
+      success: false,
+      message:
+        error?.message ||
+        "Payroll generation failed",
+    });
+  }
 };
 
+
+/*
+ * Recalculate payroll after payroll adjustments
+ * are changed.
+ *
+ * This endpoint intentionally does not recalculate
+ * attendance. It recalculates the existing payroll
+ * record using the latest adjustment values.
+ */
 export const updatePayrollForEmployee = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
-
     const {
       employee_id,
       month,
-      year
+      year,
     } = req.body;
 
     const payrollResult =
@@ -477,14 +926,17 @@ export const updatePayrollForEmployee = async (
         [
           employee_id,
           month,
-          year
+          year,
         ]
       );
 
-    if (payrollResult.rows.length === 0) {
+    if (
+      payrollResult.rows.length === 0
+    ) {
       res.status(404).json({
         success: false,
-        message: "Payroll record not found"
+        message:
+          "Payroll record not found",
       });
       return;
     }
@@ -500,12 +952,13 @@ export const updatePayrollForEmployee = async (
         WHERE employee_id = $1
         AND payroll_month = $2
         AND payroll_year = $3
+        ORDER BY id DESC
         LIMIT 1
         `,
         [
           employee_id,
           month,
-          year
+          year,
         ]
       );
 
@@ -532,13 +985,24 @@ export const updatePayrollForEmployee = async (
         adjustment.advance_amount || 0
       );
 
+    /*
+     * Remove the old adjustment amounts from
+     * the stored totals and replace them with
+     * the latest adjustment amounts.
+     */
     const totalEarnings =
       (
-        Number(payroll.total_earnings)
+        Number(
+          payroll.total_earnings || 0
+        )
         -
-        Number(payroll.bonus || 0)
+        Number(
+          payroll.bonus || 0
+        )
         -
-        Number(payroll.special_allowance || 0)
+        Number(
+          payroll.special_allowance || 0
+        )
       )
       +
       bonus
@@ -547,11 +1011,17 @@ export const updatePayrollForEmployee = async (
 
     const totalDeductions =
       (
-        Number(payroll.total_deductions)
+        Number(
+          payroll.total_deductions || 0
+        )
         -
-        Number(payroll.electricity_bill || 0)
+        Number(
+          payroll.electricity_bill || 0
+        )
         -
-        Number(payroll.advance_amount || 0)
+        Number(
+          payroll.advance_amount || 0
+        )
       )
       +
       electricityBill
@@ -563,12 +1033,16 @@ export const updatePayrollForEmployee = async (
       totalDeductions;
 
     const netSalary =
-  netPayAmount
-  -
-  Number(payroll.minus_hra || 0)
-  +
-  Number(payroll.plus_ot_difference || 0);
-  
+      netPayAmount
+      -
+      Number(
+        payroll.minus_hra || 0
+      )
+      +
+      Number(
+        payroll.plus_ot_difference || 0
+      );
+
     await pool.query(
       `
       UPDATE payroll
@@ -587,96 +1061,121 @@ export const updatePayrollForEmployee = async (
       AND payroll_year = $11
       `,
       [
-        bonus,
-        specialAllowance,
-        electricityBill,
-        advanceAmount,
-        totalEarnings,
-        totalDeductions,
-        netPayAmount,
-        netSalary,
+        Number(
+          bonus.toFixed(2)
+        ),
+
+        Number(
+          specialAllowance.toFixed(2)
+        ),
+
+        Number(
+          electricityBill.toFixed(2)
+        ),
+
+        Number(
+          advanceAmount.toFixed(2)
+        ),
+
+        Number(
+          totalEarnings.toFixed(2)
+        ),
+
+        Number(
+          totalDeductions.toFixed(2)
+        ),
+
+        Number(
+          netPayAmount.toFixed(2)
+        ),
+
+        Number(
+          netSalary.toFixed(2)
+        ),
+
         employee_id,
         month,
-        year
+        year,
       ]
     );
 
     res.status(200).json({
       success: true,
       message:
-        "Payroll recalculated successfully"
+        "Payroll recalculated successfully",
     });
 
   } catch (error) {
-
     console.error(error);
 
     res.status(500).json({
       success: false,
       message:
-        "Failed to recalculate payroll"
+        "Failed to recalculate payroll",
     });
-
   }
 };
 
+
+/*
+ * Get generated payroll records.
+ */
 export const getPayrolls = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
-
     const {
       month,
-      year
+      year,
     } = req.query;
 
     if (!month || !year) {
-  res.status(400).json({
-    success: false,
-    message:
-      "Month and year are required",
-  });
-  return;
-}
+      res.status(400).json({
+        success: false,
+        message:
+          "Month and year are required",
+      });
+      return;
+    }
 
-    const result = await pool.query(
-      `
-     SELECT
-  p.*,
-  e.employee_code,
-  e.full_name
-FROM payroll p
-LEFT JOIN employees e
-ON p.employee_id = e.id
-
-WHERE
-  p.payroll_month = $1
-AND
-  p.payroll_year = $2
-
-ORDER BY p.id DESC
-      `,
-      [
-        month,
-        year
-      ]
-    );
+    const result =
+      await pool.query(
+        `
+        SELECT
+          p.*,
+          e.employee_code,
+          e.full_name
+        FROM payroll p
+        LEFT JOIN employees e
+          ON p.employee_id = e.id
+        WHERE
+          p.payroll_month = $1
+        AND
+          p.payroll_year = $2
+        ORDER BY p.id DESC
+        `,
+        [
+          month,
+          year,
+        ]
+      );
 
     res.status(200).json({
       success: true,
-      count: result.rows.length,
-      data: result.rows
+      count:
+        result.rows.length,
+      data:
+        result.rows,
     });
 
   } catch (error) {
-
     console.error(error);
 
     res.status(500).json({
       success: false,
-      message: "Failed to fetch payroll"
+      message:
+        "Failed to fetch payroll",
     });
-
   }
 };

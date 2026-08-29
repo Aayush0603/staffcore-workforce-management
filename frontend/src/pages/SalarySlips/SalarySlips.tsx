@@ -33,28 +33,54 @@ import {
 
 interface SalarySlip {
   id: number;
+  employee_id: number;
+
+  payroll_month: number;
+  payroll_year: number;
+
+  gross_salary: string;
+
+  present_days: number;
+  half_days: number;
+  paid_leaves: number;
+  payable_days: string;
+
+  fine_minutes: string;
+  overtime_hours: string;
+
+  basic: string;
+  hra: string;
+  other_allowance: string;
+
+  earned_basic: string;
+  earned_hra: string;
+  earned_allowance: string;
+
+  bonus: string;
+  special_allowance: string;
+
+  system_overtime: string;
+
+  pf: string;
+  pt: string;
+  lic: string;
+  advance_amount: string;
+  electricity_bill: string;
+  salary_structure_deduction: string;
+  system_fine: string;
+
+  total_earnings: string;
+  total_deductions: string;
+
+  net_pay_amount: string;
+  net_salary: string;
+
   employee_code: string;
   full_name: string;
   designation: string;
   department?: string;
-  payroll_month: number;
-  payroll_year: number;
-  net_salary: number;
 }
 
-const staticSlips: SalarySlip[] = [
-  { id: 1, employee_code: "EMP001", full_name: "John Doe", department: "Engineering", designation: "Software Engineer", payroll_month: 4, payroll_year: 2024, net_salary: 4850 },
-  { id: 2, employee_code: "EMP002", full_name: "Jaran Carea", department: "Admin", designation: "Administrator", payroll_month: 4, payroll_year: 2024, net_salary: 1500 },
-  { id: 3, employee_code: "EMP003", full_name: "Airian Fadey", department: "Sales", designation: "Sales Exec", payroll_month: 4, payroll_year: 2024, net_salary: 1000 },
-  { id: 4, employee_code: "EMP004", full_name: "Saran Hanny", department: "Support", designation: "Support Specialist", payroll_month: 4, payroll_year: 2024, net_salary: 1000 },
-  { id: 5, employee_code: "EMP005", full_name: "Jaran Midnam", department: "Engineering", designation: "Lead Engineer", payroll_month: 4, payroll_year: 2024, net_salary: 5500 },
-];
-
-const recentRuns = [
-  { month: "June 2024", processed: "05/06/2024", employees: 120, total: 350000 },
-  { month: "May 2024", processed: "05/05/2024", employees: 150, total: 450000 },
-  { month: "April 2024", processed: "05/04/2024", employees: 150, total: 450000 },
-];
 
 const getMonthName = (monthNum: number) => {
   const months = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -96,6 +122,13 @@ const SalarySlips = () => {
   const [month, setMonth] = useState<number | "">("");
   const [year, setYear] = useState<number | "">("");
 
+  const currentYear = new Date().getFullYear();
+
+const payrollYears = Array.from(
+  { length: 5 },
+  (_, index) => currentYear - index
+);
+
   const [selectedSlip, setSelectedSlip] = useState<SalarySlip | null>(null);
   const [quickViewOpen, setQuickViewOpen] = useState(false);
 
@@ -109,11 +142,9 @@ const SalarySlips = () => {
       if (response.data && response.data.length > 0) {
         setSalarySlips(response.data);
       } else {
-        setSalarySlips(staticSlips);
       }
     } catch (error) {
       console.error(error);
-      setSalarySlips(staticSlips);
     } finally {
       setLoading(false);
     }
@@ -132,19 +163,6 @@ const SalarySlips = () => {
   const handleQuickView = (slip: SalarySlip) => {
     setSelectedSlip(slip);
     setQuickViewOpen(true);
-  };
-
-  // Mock calculation for quick view details
-  const getMockDetails = (netSalary: number) => {
-    const basic = Math.round(netSalary * 0.6);
-    const hra = Math.round(netSalary * 0.3);
-    const special = Math.round(netSalary * 0.23);
-    const totalEarnings = basic + hra + special;
-    const pf = Math.round(totalEarnings * 0.05);
-    const tax = Math.round(totalEarnings * 0.1);
-    const totalDeductions = pf + tax;
-    const net = totalEarnings - totalDeductions;
-    return { basic, hra, special, totalEarnings, pf, tax, totalDeductions, net };
   };
 
   return (
@@ -204,52 +222,15 @@ const SalarySlips = () => {
               sx={{ width: 100, backgroundColor: '#fff', borderRadius: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
             >
               <MenuItem value="">Year</MenuItem>
-              {[2023, 2024, 2025].map(y => (
-                <MenuItem key={y} value={y}>{y}</MenuItem>
-              ))}
+              {payrollYears.map((y) => (
+  <MenuItem key={y} value={y}>
+    {y}
+  </MenuItem>
+))}
             </TextField>
             <Button startIcon={<DownloadIcon />} sx={tealButtonStyle}>
               Generate Report
             </Button>
-          </Box>
-        </Box>
-
-        {/* Recent Payroll Runs */}
-        <Box sx={{ mb: 4 }}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1.5, color: "#111827" }}>
-            Recent Payroll Runs
-          </Typography>
-          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(3, 1fr)" }, gap: 2.5 }}>
-            {recentRuns.map((run, index) => (
-              <Paper key={index} elevation={0} sx={{ ...glassmorphicStyle, p: 3, display: 'flex', flexDirection: 'column' }}>
-                <Typography variant="subtitle1" sx={{ fontWeight: 700, color: "#111827", mb: 0.5 }}>
-                  {run.month} Payroll
-                </Typography>
-                <Typography variant="body2" sx={{ color: "#6b7280", mb: 0.5, fontWeight: 500 }}>
-                  Processed on {run.processed}
-                </Typography>
-                <Typography variant="body2" sx={{ color: "#374151", mb: 2.5, fontWeight: 500 }}>
-                  {run.employees} Employees - Total Net Pay: ${run.total.toLocaleString()}
-                </Typography>
-                <Button 
-                  variant="outlined" 
-                  size="small"
-                  sx={{ 
-                    mt: 'auto', 
-                    alignSelf: 'flex-start',
-                    borderRadius: 2, 
-                    textTransform: 'none', 
-                    color: '#115e59', 
-                    borderColor: 'rgba(17, 94, 89, 0.3)', 
-                    fontWeight: 600,
-                    px: 2,
-                    '&:hover': { borderColor: '#115e59', backgroundColor: 'rgba(17, 94, 89, 0.04)' } 
-                  }}
-                >
-                  View Details
-                </Button>
-              </Paper>
-            ))}
           </Box>
         </Box>
 
@@ -293,11 +274,15 @@ const SalarySlips = () => {
                     >
                       <TableCell sx={{ py: 1.5, color: '#374151', fontWeight: 500 }}>{slip.employee_code}</TableCell>
                       <TableCell sx={{ py: 1.5, color: '#111827', fontWeight: 600 }}>{slip.full_name}</TableCell>
-                      <TableCell sx={{ py: 1.5, color: '#4b5563' }}>{slip.department || 'Department'}</TableCell>
+                      <TableCell sx={{ py: 1.5, color: '#4b5563' }}>{slip.department || "Not assigned"}</TableCell>
                       <TableCell sx={{ py: 1.5, color: '#4b5563' }}>{slip.designation}</TableCell>
                       <TableCell sx={{ py: 1.5, color: '#4b5563' }}>{getMonthName(slip.payroll_month)} {slip.payroll_year}</TableCell>
                       <TableCell sx={{ py: 1.5, fontWeight: 700, color: '#111827' }}>
-                        ${Number(slip.net_salary || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                       ₹
+{Number(slip.net_salary || 0).toLocaleString("en-IN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})}
                       </TableCell>
                       <TableCell align="right" sx={{ py: 1.5 }}>
                         <Button
@@ -335,91 +320,718 @@ const SalarySlips = () => {
   },
 }}
       >
-        {selectedSlip && (() => {
-          const details = getMockDetails(selectedSlip.net_salary);
-          return (
-            <>
-              <DialogTitle sx={{ m: 0, p: 2.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', pb: 1 }}>
-                <Typography variant="h6" sx={{ fontWeight: 700, color: '#111827' }}>
-                  Quick View: {selectedSlip.full_name} - {getMonthName(selectedSlip.payroll_month)} {selectedSlip.payroll_year} Slip
-                </Typography>
-                <IconButton onClick={() => setQuickViewOpen(false)} sx={{ color: '#9ca3af' }}>
-                  <CloseIcon />
-                </IconButton>
-              </DialogTitle>
-              <DialogContent dividers sx={{ p: 0, borderColor: '#f3f4f6' }}>
-                <Box sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
-                    <Typography sx={{ color: '#4b5563', fontWeight: 500 }}>Basic Salary:</Typography>
-                    <Typography sx={{ color: '#111827', fontWeight: 600 }}>${details.basic.toLocaleString()}</Typography>
-                  </Box>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
-                    <Typography sx={{ color: '#4b5563', fontWeight: 500 }}>HRA:</Typography>
-                    <Typography sx={{ color: '#111827', fontWeight: 600 }}>${details.hra.toLocaleString()}</Typography>
-                  </Box>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 2 }}>
-                    <Typography sx={{ color: '#4b5563', fontWeight: 500 }}>Special Allowance:</Typography>
-                    <Typography sx={{ color: '#111827', fontWeight: 600 }}>${details.special.toLocaleString()}</Typography>
-                  </Box>
-                  
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 2, p: 1.5, backgroundColor: 'rgba(243, 244, 246, 0.5)', borderRadius: 2 }}>
-                    <Typography sx={{ color: '#111827', fontWeight: 700 }}>Total Earnings:</Typography>
-                    <Typography sx={{ color: '#111827', fontWeight: 700 }}>${details.totalEarnings.toLocaleString()}</Typography>
-                  </Box>
+        {selectedSlip && (
+  <>
+    <DialogTitle
+      sx={{
+        m: 0,
+        p: 2.5,
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        pb: 1,
+      }}
+    >
+      <Typography
+        variant="h6"
+        sx={{
+          fontWeight: 700,
+          color: "#111827",
+        }}
+      >
+        Quick View: {selectedSlip.full_name} -{" "}
+        {getMonthName(selectedSlip.payroll_month)}{" "}
+        {selectedSlip.payroll_year} Slip
+      </Typography>
 
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
-                    <Typography sx={{ color: '#4b5563', fontWeight: 500 }}>PF:</Typography>
-                    <Typography sx={{ color: '#111827', fontWeight: 600 }}>${details.pf.toLocaleString()}</Typography>
-                  </Box>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 2 }}>
-                    <Typography sx={{ color: '#4b5563', fontWeight: 500 }}>Tax:</Typography>
-                    <Typography sx={{ color: '#111827', fontWeight: 600 }}>${details.tax.toLocaleString()}</Typography>
-                  </Box>
+      <IconButton
+        onClick={() => setQuickViewOpen(false)}
+        sx={{ color: "#9ca3af" }}
+      >
+        <CloseIcon />
+      </IconButton>
+    </DialogTitle>
 
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 2, p: 1.5, backgroundColor: 'rgba(243, 244, 246, 0.5)', borderRadius: 2 }}>
-                    <Typography sx={{ color: '#111827', fontWeight: 700 }}>Total Deductions:</Typography>
-                    <Typography sx={{ color: '#111827', fontWeight: 700 }}>${details.totalDeductions.toLocaleString()}</Typography>
-                  </Box>
+    <DialogContent
+      dividers
+      sx={{
+        p: 0,
+        borderColor: "#f3f4f6",
+      }}
+    >
+      <Box
+        sx={{
+          p: 3,
+          display: "flex",
+          flexDirection: "column",
+          gap: 1,
+        }}
+      >
+        {/* Employee Information */}
 
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 1, p: 2, backgroundColor: 'rgba(17, 94, 89, 0.05)', borderRadius: 2, border: '1px solid rgba(17, 94, 89, 0.1)' }}>
-                    <Typography sx={{ color: '#111827', fontWeight: 800, fontSize: '1.1rem' }}>Net Pay:</Typography>
-                    <Typography sx={{ color: '#115e59', fontWeight: 800, fontSize: '1.1rem' }}>${details.net.toLocaleString()}</Typography>
-                  </Box>
-                </Box>
-              </DialogContent>
-              <DialogActions sx={{ p: 2.5, flexDirection: 'column', gap: 1.5 }}>
-                <Button 
-                  fullWidth 
-                  variant="contained" 
-                  startIcon={<DownloadIcon />}
-                  sx={{ ...tealButtonStyle, width: '100%', py: 1.5, fontSize: '1rem' }}
-                  onClick={() => {
-                    downloadSalarySlip(selectedSlip.id);
-                  }}
-                >
-                  Download PDF
-                </Button>
-                <Button 
-                  fullWidth 
-                  variant="outlined"
-                  onClick={() => setQuickViewOpen(false)}
-                  sx={{ 
-                    py: 1.5, 
-                    borderRadius: 2, 
-                    color: '#4b5563', 
-                    borderColor: '#d1d5db',
-                    fontWeight: 600,
-                    textTransform: 'none',
-                    fontSize: '1rem',
-                    '&:hover': { backgroundColor: '#f9fafb', borderColor: '#9ca3af' }
-                  }}
-                >
-                  Close
-                </Button>
-              </DialogActions>
-            </>
-          );
-        })()}
+        <Box
+          sx={{
+            mb: 2,
+            pb: 2,
+            borderBottom: "1px solid #f3f4f6",
+          }}
+        >
+          <Typography
+            variant="body2"
+            sx={{
+              color: "#6b7280",
+              mb: 0.5,
+            }}
+          >
+            Employee Code
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 700,
+            }}
+          >
+            {selectedSlip.employee_code}
+          </Typography>
+
+          <Typography
+            variant="body2"
+            sx={{
+              color: "#6b7280",
+              mt: 0.5,
+            }}
+          >
+            {selectedSlip.designation}
+            {selectedSlip.department
+              ? ` • ${selectedSlip.department}`
+              : ""}
+          </Typography>
+        </Box>
+
+        {/* Attendance Summary */}
+
+        <Typography
+          variant="subtitle2"
+          sx={{
+            color: "#111827",
+            fontWeight: 700,
+            mt: 1,
+            mb: 1,
+          }}
+        >
+          Attendance
+        </Typography>
+
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: {
+              xs: "1fr 1fr",
+              sm: "repeat(4, 1fr)",
+            },
+            gap: 1,
+            mb: 2,
+          }}
+        >
+          <Box>
+            <Typography
+              variant="caption"
+              sx={{ color: "#6b7280" }}
+            >
+              Present
+            </Typography>
+
+            <Typography sx={{ fontWeight: 700 }}>
+              {selectedSlip.present_days}
+            </Typography>
+          </Box>
+
+          <Box>
+            <Typography
+              variant="caption"
+              sx={{ color: "#6b7280" }}
+            >
+              Half Days
+            </Typography>
+
+            <Typography sx={{ fontWeight: 700 }}>
+              {selectedSlip.half_days}
+            </Typography>
+          </Box>
+
+          <Box>
+            <Typography
+              variant="caption"
+              sx={{ color: "#6b7280" }}
+            >
+              Paid Leaves
+            </Typography>
+
+            <Typography sx={{ fontWeight: 700 }}>
+              {selectedSlip.paid_leaves}
+            </Typography>
+          </Box>
+
+          <Box>
+            <Typography
+              variant="caption"
+              sx={{ color: "#6b7280" }}
+            >
+              Payable Days
+            </Typography>
+
+            <Typography sx={{ fontWeight: 700 }}>
+              {Number(
+                selectedSlip.payable_days || 0
+              ).toLocaleString("en-IN")}
+            </Typography>
+          </Box>
+        </Box>
+
+        {/* Earnings */}
+
+        <Typography
+          variant="subtitle2"
+          sx={{
+            color: "#111827",
+            fontWeight: 700,
+            mt: 1,
+            mb: 1,
+          }}
+        >
+          Earnings
+        </Typography>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Basic Salary:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.earned_basic || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            HRA:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.earned_hra || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Allowance:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.earned_allowance || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Overtime:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.system_overtime || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Bonus:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.bonus || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 2,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Special Allowance:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.special_allowance || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        {/* Total Earnings */}
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 2,
+            p: 1.5,
+            backgroundColor: "rgba(243, 244, 246, 0.5)",
+            borderRadius: 2,
+          }}
+        >
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 700,
+            }}
+          >
+            Total Earnings:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 700,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.total_earnings || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        {/* Deductions */}
+
+        <Typography
+          variant="subtitle2"
+          sx={{
+            color: "#111827",
+            fontWeight: 700,
+            mt: 1,
+            mb: 1,
+          }}
+        >
+          Deductions
+        </Typography>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            PF:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.pf || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            PT:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.pt || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            LIC:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.lic || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Advance:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.advance_amount || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Electricity Bill:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.electricity_bill || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 0.5,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Salary Structure Deduction:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.salary_structure_deduction || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 2,
+          }}
+        >
+          <Typography sx={{ color: "#4b5563" }}>
+            Late Deduction:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 600,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.system_fine || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        {/* Total Deductions */}
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mb: 2,
+            p: 1.5,
+            backgroundColor: "rgba(243, 244, 246, 0.5)",
+            borderRadius: 2,
+          }}
+        >
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 700,
+            }}
+          >
+            Total Deductions:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 700,
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.total_deductions || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+
+        {/* Net Pay */}
+
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            mt: 1,
+            p: 2,
+            backgroundColor: "rgba(17, 94, 89, 0.05)",
+            borderRadius: 2,
+            border:
+              "1px solid rgba(17, 94, 89, 0.1)",
+          }}
+        >
+          <Typography
+            sx={{
+              color: "#111827",
+              fontWeight: 800,
+              fontSize: "1.1rem",
+            }}
+          >
+            Net Pay:
+          </Typography>
+
+          <Typography
+            sx={{
+              color: "#115e59",
+              fontWeight: 800,
+              fontSize: "1.1rem",
+            }}
+          >
+            ₹
+            {Number(
+              selectedSlip.net_salary || 0
+            ).toLocaleString("en-IN", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </Typography>
+        </Box>
+      </Box>
+    </DialogContent>
+
+    <DialogActions
+      sx={{
+        p: 2.5,
+        flexDirection: "column",
+        gap: 1.5,
+      }}
+    >
+      <Button
+        fullWidth
+        variant="contained"
+        startIcon={<DownloadIcon />}
+        sx={{
+          ...tealButtonStyle,
+          width: "100%",
+          py: 1.5,
+          fontSize: "1rem",
+        }}
+        onClick={() => {
+          downloadSalarySlip(selectedSlip.id);
+        }}
+      >
+        Download PDF
+      </Button>
+
+      <Button
+        fullWidth
+        variant="outlined"
+        onClick={() => setQuickViewOpen(false)}
+        sx={{
+          py: 1.5,
+          borderRadius: 2,
+          color: "#4b5563",
+          borderColor: "#d1d5db",
+          fontWeight: 600,
+          textTransform: "none",
+          fontSize: "1rem",
+          "&:hover": {
+            backgroundColor: "#f9fafb",
+            borderColor: "#9ca3af",
+          },
+        }}
+      >
+        Close
+      </Button>
+    </DialogActions>
+  </>
+)}
       </Dialog>
     </AdminLayout>
   );

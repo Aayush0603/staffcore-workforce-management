@@ -17,6 +17,8 @@ import ShiftManagement from "./pages/ShiftManagement/ShiftManagement";
 import MonthlyAttendance from "./pages/Attendance/MonthlyAttendance";
 import SalaryStructure from "./pages/SalaryStructure/SalaryStructure";
 import OrganizationSettings from "./pages/OrganizationSettings/OrganizationSettings";
+import Profile from "./pages/Profile/Profile";
+
 
 function App() {
   return (
@@ -114,6 +116,15 @@ function App() {
   path="/employees/edit/:id"
   element={<AddEmployee />}
  />
+
+ <Route
+  path="/profile"
+  element={
+    <ProtectedRoute>
+      <Profile />
+    </ProtectedRoute>
+  }
+/>
 
       </Routes>
     </BrowserRouter>
