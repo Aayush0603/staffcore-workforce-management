@@ -17,6 +17,9 @@ import {
 
 import AdminLayout from "../../layouts/AdminLayout/AdminLayout";
 
+const API_URL =
+  import.meta.env.VITE_API_URL || "http://localhost:5000";
+
 const glassmorphicStyle = {
   p: 3.5,
   borderRadius: 3,
@@ -111,7 +114,7 @@ const OrganizationSettings = () => {
       const data = new FormData();
       data.append("file", file);
 
-      const response = await fetch(`http://localhost:5000/api/upload/organization/${type}`, {
+      const response = await fetch(`${API_URL}/api/upload/organization/${type}`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -372,7 +375,7 @@ const OrganizationSettings = () => {
               >
                 {formData.logo_url ? (
                   <img
-                    src={`http://localhost:5000${formData.logo_url}`}
+                    src={`${API_URL}${formData.logo_url}`}
                     alt="Logo"
                     style={{ maxWidth: "100%", maxHeight: "100%", objectFit: 'contain' }}
                   />
@@ -435,8 +438,8 @@ const OrganizationSettings = () => {
                 }}
               >
                 {formData.signature_url ? (
-                  <img
-                    src={`http://localhost:5000${formData.signature_url}`}
+  <img
+    src={`${API_URL}${formData.signature_url}`}
                     alt="Signature"
                     style={{ maxWidth: "100%", maxHeight: "100%", objectFit: 'contain' }}
                   />

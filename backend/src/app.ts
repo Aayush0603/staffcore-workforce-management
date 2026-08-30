@@ -26,14 +26,13 @@ import attendanceMachineRoutes from "./routes/attendanceMachine.routes";
 
 const app = express();
 
-app.use(cors());
-app.use(express.json());
-
 app.use(
   cors({
-    origin: "http://localhost:5173",
+    origin: process.env.FRONTEND_URL || "http://localhost:5173",
   })
 );
+
+app.use(express.json());
 
 app.use("/api/departments", departmentRoutes);
 app.use("/api/employees", employeeRoutes);

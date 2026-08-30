@@ -32,3 +32,6 @@ coverage/
 # Local database backups
 backend/hospital_management_schema.sql
 backend/hospital_management_full_backup.sql
+
+# Local environment backups
+backend/.env.local-backup

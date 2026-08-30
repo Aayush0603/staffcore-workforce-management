@@ -1,5 +1,3 @@
-import odbc from "odbc";
-
 export interface SqlServerPunch {
   employeeCode: string;
   punchTime: Date;
@@ -36,6 +34,9 @@ export async function readSqlServerPunches(
   cursor?: SqlServerCursor,
 ): Promise<SqlServerPunch[]> {
   let connection: any = null;
+
+  const odbc =
+    require("odbc") as typeof import("odbc");
 
   if (!config.connectionString.trim()) {
     throw new Error(

@@ -52,6 +52,9 @@ import {
 
 import { uploadJoiningLetter } from "../../services/uploadService";
 
+const API_URL =
+  import.meta.env.VITE_API_URL || "http://localhost:5000";
+
 const steps = [
   "Profile Information",
   "Personal Details",
@@ -1484,7 +1487,7 @@ const AddEmployee = () => {
                     variant="outlined"
                     size="small"
                     component="a"
-                    href={`http://localhost:5000${profileData.joining_letter_url}`}
+                    href={`${API_URL}${profileData.joining_letter_url}`}
                     target="_blank"
                     sx={{ mt: 1 }}
                   >
