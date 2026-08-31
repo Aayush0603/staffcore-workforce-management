@@ -25,31 +25,60 @@ export const generatePayroll = async (
     }
 
     /*
-     * Payroll can only be generated for the current
-     * month or a previous month.
-     */
-    const currentDate = new Date();
+ * Payroll can only be generated for a
+ * completed payroll month.
+ *
+ * Example:
+ * If the current month is August 2026:
+ * - June 2026  -> allowed
+ * - July 2026  -> allowed
+ * - August 2026 -> not allowed
+ * - September 2026 -> not allowed
+ *
+ * India time is used because the hospital operates
+ * in the Indian timezone.
+ */
+const currentDateParts =
+  new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  }).formatToParts(new Date());
 
-    const currentMonth =
-      currentDate.getMonth() + 1;
+const currentYear = Number(
+  currentDateParts.find(
+    (part) => part.type === "year"
+  )?.value
+);
 
-    const currentYear =
-      currentDate.getFullYear();
+const currentMonth = Number(
+  currentDateParts.find(
+    (part) => part.type === "month"
+  )?.value
+);
 
-    if (
-      payrollYear > currentYear ||
-      (
-        payrollYear === currentYear &&
-        payrollMonth > currentMonth
-      )
-    ) {
-      res.status(400).json({
-        success: false,
-        message:
-          "Future payroll generation is not allowed",
-      });
-      return;
-    }
+/*
+ * Compare the selected payroll period with
+ * the current month.
+ *
+ * Current month and future months are not
+ * considered completed yet.
+ */
+if (
+  payrollYear > currentYear ||
+  (
+    payrollYear === currentYear &&
+    payrollMonth >= currentMonth
+  )
+) {
+  res.status(400).json({
+    success: false,
+    message:
+      "Payroll can only be generated after the selected month has ended.",
+  });
+  return;
+}
 
     /*
      * Calculate the calendar boundaries of the

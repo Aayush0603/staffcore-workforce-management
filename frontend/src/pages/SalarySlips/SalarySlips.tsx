@@ -29,6 +29,7 @@ import AdminLayout from "../../layouts/AdminLayout/AdminLayout";
 import {
   getSalarySlips,
   downloadSalarySlip,
+  downloadPayrollReport,
 } from "../../services/salarySlipService";
 
 interface SalarySlip {
@@ -228,9 +229,34 @@ const payrollYears = Array.from(
   </MenuItem>
 ))}
             </TextField>
-            <Button startIcon={<DownloadIcon />} sx={tealButtonStyle}>
-              Generate Report
-            </Button>
+            <Button
+  startIcon={<DownloadIcon />}
+  sx={tealButtonStyle}
+  onClick={async () => {
+    if (month === "" || year === "") {
+      alert("Please select both month and year.");
+      return;
+    }
+
+    try {
+      await downloadPayrollReport(
+        Number(month),
+        Number(year)
+      );
+    } catch (error) {
+      console.error(
+        "Failed to generate payroll report:",
+        error
+      );
+
+      alert(
+        "Failed to generate payroll report."
+      );
+    }
+  }}
+>
+  Generate Report
+</Button>
           </Box>
         </Box>
 

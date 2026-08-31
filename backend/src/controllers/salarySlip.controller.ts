@@ -2,6 +2,43 @@ import { Request, Response } from "express";
 import pool from "../config/db";
 import PDFDocument from "pdfkit";
 
+const isCompletedPayrollMonth = (
+  payrollMonth: number,
+  payrollYear: number
+): boolean => {
+  const currentDateParts =
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "numeric",
+    }).formatToParts(new Date());
+
+  const currentYear = Number(
+    currentDateParts.find(
+      (part) => part.type === "year"
+    )?.value
+  );
+
+  const currentMonth = Number(
+    currentDateParts.find(
+      (part) => part.type === "month"
+    )?.value
+  );
+
+  if (payrollYear < currentYear) {
+    return true;
+  }
+
+  if (
+    payrollYear === currentYear &&
+    payrollMonth < currentMonth
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
 export const downloadSalarySlip = async (
   req: Request,
   res: Response
@@ -59,6 +96,20 @@ WHERE p.id = $1
     }
 
     const payroll = result.rows[0];
+
+    if (
+  !isCompletedPayrollMonth(
+    Number(payroll.payroll_month),
+    Number(payroll.payroll_year)
+  )
+) {
+  res.status(400).json({
+    success: false,
+    message:
+      "Salary slip can only be downloaded after the selected month has ended.",
+  });
+  return;
+}
 
     const organizationResult =
   await pool.query(`
@@ -153,804 +204,768 @@ const formatDate = (
         )
     : "-";
 
-    if (organization?.logo_url) {
+/* =========================================================
+   SALARY SLIP PDF LAYOUT
+   ========================================================= */
 
+const pageLeft = 40;
+const pageRight = 555;
+const pageWidth = pageRight - pageLeft;
+
+const drawLine = (y: number) => {
+  doc
+    .moveTo(pageLeft, y)
+    .lineTo(pageRight, y)
+    .strokeColor("#D1D5DB")
+    .lineWidth(0.8)
+    .stroke();
+};
+
+const drawSectionTitle = (
+  title: string,
+  y: number
+) => {
+  doc
+    .fillColor("#0F766E")
+    .font("Helvetica-Bold")
+    .fontSize(11)
+    .text(title, pageLeft, y, {
+      width: pageWidth,
+      align: "center",
+    });
+
+  doc.fillColor("black");
+
+  return y + 18;
+};
+
+const drawLabelValue = (
+  label: string,
+  value: string,
+  x: number,
+  y: number,
+  labelWidth = 105,
+  valueWidth = 145
+) => {
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(9)
+    .text(label, x, y, {
+      width: labelWidth,
+    });
+
+  doc
+    .font("Helvetica")
+    .fontSize(9)
+    .text(value || "-", x + labelWidth, y, {
+      width: valueWidth,
+    });
+};
+
+/* =========================================================
+   HEADER
+   ========================================================= */
+
+let y = 35;
+
+if (organization?.logo_url) {
   try {
-
     doc.image(
       `.${organization.logo_url}`,
-      40,
-      35,
+      pageLeft,
+      y,
       {
-        fit: [70, 70],
+        fit: [60, 60],
       }
     );
-
   } catch (error) {
-
-    console.error(
-      "Logo not found"
-    );
-
+    console.error("Logo not found");
   }
 }
 
+const headerX = organization?.logo_url
+  ? 110
+  : pageLeft;
+
 doc
-  .fontSize(22)
   .font("Helvetica-Bold")
+  .fontSize(19)
   .text(
     organization?.organization_name ||
-    "Hospital",
+      "Hospital",
+    headerX,
+    y,
     {
+      width: organization?.logo_url
+        ? 445
+        : pageWidth,
       align: "center",
     }
   );
 
 doc
-  .fontSize(10)
   .font("Helvetica")
+  .fontSize(8.5)
   .text(
-    `${organization?.address || ""}`,
+    organization?.address || "",
+    headerX,
+    y + 24,
     {
+      width: organization?.logo_url
+        ? 445
+        : pageWidth,
       align: "center",
     }
   );
 
 doc.text(
-  `${organization?.city || ""}, ${organization?.state || ""} - ${organization?.pincode || ""}`,
+  `${organization?.city || ""}, ${
+    organization?.state || ""
+  } - ${organization?.pincode || ""}`,
+  headerX,
+  y + 36,
   {
+    width: organization?.logo_url
+      ? 445
+      : pageWidth,
     align: "center",
   }
 );
 
 doc.text(
-  `Phone: ${organization?.phone || "-"} | Email: ${organization?.email || "-"}`,
+  `Phone: ${
+    organization?.phone || "-"
+  } | Email: ${
+    organization?.email || "-"
+  }`,
+  headerX,
+  y + 48,
   {
+    width: organization?.logo_url
+      ? 445
+      : pageWidth,
     align: "center",
   }
 );
 
-doc.moveDown();
+y = 105;
+
+drawLine(y);
+
+/* =========================================================
+   SALARY SLIP TITLE
+   ========================================================= */
+
+y += 12;
 
 doc
-  .fontSize(18)
   .font("Helvetica-Bold")
+  .fontSize(16)
   .text(
     "SALARY SLIP",
+    pageLeft,
+    y,
     {
+      width: pageWidth,
       align: "center",
     }
   );
 
+y += 21;
+
 doc
-  .fontSize(12)
+  .font("Helvetica")
+  .fontSize(10)
   .text(
     monthYear,
+    pageLeft,
+    y,
     {
+      width: pageWidth,
       align: "center",
     }
   );
 
-doc.moveDown();
+y += 18;
 
-doc.moveTo(40, doc.y)
-   .lineTo(555, doc.y)
-   .stroke();
+drawLine(y);
 
-doc.moveDown();
+/* =========================================================
+   EMPLOYEE INFORMATION
+   ========================================================= */
 
-doc
-  .fillColor("#0F766E")
-  .fontSize(14)
-  .font("Helvetica-Bold")
-  .text(
-    "EMPLOYEE INFORMATION",
-    {
-      align: "center",
-    }
-  );
+y += 10;
 
-doc.fillColor("black");
-
-doc.moveDown();
-
-const infoLeftX = 50;
-const infoValueX = 180;
-
-doc.fontSize(11);
-
-doc.text(
-  `Employee Name :`,
-  infoLeftX
+y = drawSectionTitle(
+  "EMPLOYEE INFORMATION",
+  y
 );
-doc.text(
+
+y += 3;
+
+drawLabelValue(
+  "Employee Name:",
   payroll.full_name || "-",
-  infoValueX,
-  doc.y - 14
+  50,
+  y
 );
 
-doc.text(
-  `Employee Code :`,
-  infoLeftX
-);
-doc.text(
+drawLabelValue(
+  "Employee Code:",
   payroll.employee_code || "-",
-  infoValueX,
-  doc.y - 14
+  315,
+  y,
+  90,
+  140
 );
 
-doc.text(
-  `Designation :`,
-  infoLeftX
-);
-doc.text(
+y += 17;
+
+drawLabelValue(
+  "Designation:",
   payroll.designation || "-",
-  infoValueX,
-  doc.y - 14
+  50,
+  y
 );
 
-doc.text(
-  `Department :`,
-  infoLeftX
-);
-doc.text(
+drawLabelValue(
+  "Department:",
   payroll.department_name || "-",
-  infoValueX,
-  doc.y - 14
+  315,
+  y,
+  90,
+  140
 );
 
-doc.text(
-  `Date Joined :`,
-  infoLeftX
-);
-doc.text(
-  formatDate(
-    payroll.joining_date
-  ),
-  infoValueX,
-  doc.y - 14
+y += 17;
+
+drawLabelValue(
+  "Date Joined:",
+  formatDate(payroll.joining_date),
+  50,
+  y
 );
 
-doc.moveDown();
-
-doc.text(
-  `PAN Number :`,
-  infoLeftX
-);
-doc.text(
+drawLabelValue(
+  "PAN Number:",
   payroll.pan_number || "-",
-  infoValueX,
-  doc.y - 14
+  315,
+  y,
+  90,
+  140
 );
 
-doc.text(
-  `UAN Number :`,
-  infoLeftX
-);
-doc.text(
+y += 17;
+
+drawLabelValue(
+  "UAN Number:",
   payroll.uan_number || "-",
-  infoValueX,
-  doc.y - 14
+  50,
+  y
 );
 
-doc.text(
-  `PF Number :`,
-  infoLeftX
-);
-doc.text(
+drawLabelValue(
+  "PF Number:",
   payroll.pf_number || "-",
-  infoValueX,
-  doc.y - 14
+  315,
+  y,
+  90,
+  140
 );
 
-doc.text(
-  `Bank Name :`,
-  infoLeftX
-);
-doc.text(
+y += 17;
+
+drawLabelValue(
+  "Bank Name:",
   payroll.bank_name || "-",
-  infoValueX,
-  doc.y - 14
+  50,
+  y
 );
 
-doc.text(
-  `Account Number :`,
-  infoLeftX
-);
-doc.text(
+drawLabelValue(
+  "Account Number:",
   payroll.account_number || "-",
-  infoValueX,
-  doc.y - 14
+  315,
+  y,
+  90,
+  140
 );
 
-doc.text(
-  `IFSC Code :`,
-  infoLeftX
-);
-doc.text(
+y += 17;
+
+drawLabelValue(
+  "IFSC Code:",
   payroll.ifsc_code || "-",
-  infoValueX,
-  doc.y - 14
+  50,
+  y
 );
 
-doc.moveDown();
+drawLabelValue(
+  "Account Holder:",
+  payroll.account_holder_name || "-",
+  315,
+  y,
+  90,
+  140
+);
 
-doc.moveTo(40, doc.y)
-   .lineTo(555, doc.y)
-   .stroke();
+y += 14;
 
-doc.moveDown();
+drawLine(y);
+
+/* =========================================================
+   ATTENDANCE SUMMARY
+   ========================================================= */
+
+y += 9;
+
+y = drawSectionTitle(
+  "ATTENDANCE SUMMARY",
+  y
+);
+
+const attendanceColumns = [
+  {
+    label: "Present",
+    value: String(
+      payroll.present_days || 0
+    ),
+  },
+  {
+    label: "Half Days",
+    value: String(
+      payroll.half_days || 0
+    ),
+  },
+  {
+    label: "Paid Leaves",
+    value: String(
+      payroll.paid_leaves || 0
+    ),
+  },
+  {
+    label: "Absent",
+    value: String(absentDays),
+  },
+  {
+    label: "OT Hours",
+    value: String(
+      payroll.overtime_hours || 0
+    ),
+  },
+  {
+    label: "Fine Minutes",
+    value: String(
+      payroll.fine_minutes || 0
+    ),
+  },
+];
+
+const attendanceWidth =
+  pageWidth / attendanceColumns.length;
+
+attendanceColumns.forEach(
+  (item, index) => {
+    const x =
+      pageLeft +
+      index * attendanceWidth;
+
+    doc
+      .font("Helvetica-Bold")
+      .fontSize(8)
+      .text(
+        item.label,
+        x,
+        y,
+        {
+          width: attendanceWidth,
+          align: "center",
+        }
+      );
+
+    doc
+      .font("Helvetica")
+      .fontSize(9)
+      .text(
+        item.value,
+        x,
+        y + 11,
+        {
+          width: attendanceWidth,
+          align: "center",
+        }
+      );
+  }
+);
+
+y += 32;
+
+drawLine(y);
+
+/* =========================================================
+   EARNINGS / DEDUCTIONS
+   ========================================================= */
+
+y += 9;
+
+const columnGap = 18;
+const columnWidth =
+  (pageWidth - columnGap) / 2;
+
+const earningsX = pageLeft;
+const deductionsX =
+  pageLeft + columnWidth + columnGap;
 
 doc
   .fillColor("#0F766E")
-  .fontSize(14)
   .font("Helvetica-Bold")
-  .text(
-    "ATTENDANCE SUMMARY",
-    40,
-    doc.y,
-    {
-      width: 515,
-      align: "center",
-    }
-  );
-
-doc.fillColor("black");
-
-doc.moveDown();
-
-doc.fontSize(11);
-
-doc.text(
-  "Present Days :",
-  infoLeftX
-);
-
-doc.text(
-  String(
-    payroll.present_days || 0
-  ),
-  infoValueX,
-  doc.y - 14
-);
-
-doc.text(
-  "Half Days :",
-  infoLeftX
-);
-
-doc.text(
-  String(
-    payroll.half_days || 0
-  ),
-  infoValueX,
-  doc.y - 14
-);
-
-doc.text(
-  "Paid Leaves :",
-  infoLeftX
-);
-
-doc.text(
-  String(
-    payroll.paid_leaves || 0
-  ),
-  infoValueX,
-  doc.y - 14
-);
-
-doc.text(
-  "Absent Days :",
-  infoLeftX
-);
-
-doc.text(
-  String(absentDays),
-  infoValueX,
-  doc.y - 14
-);
-
-doc.text(
-  "Overtime Hours :",
-  infoLeftX
-);
-
-doc.text(
-  String(
-    payroll.overtime_hours || 0
-  ),
-  infoValueX,
-  doc.y - 14
-);
-
-doc.text(
-  "Fine Minutes :",
-  infoLeftX
-);
-
-doc.text(
-  String(
-    payroll.fine_minutes || 0
-  ),
-  infoValueX,
-  doc.y - 14
-);
-
-doc.moveDown();
-
-doc.moveTo(40, doc.y)
-   .lineTo(555, doc.y)
-   .stroke();
-
-doc.moveDown();
-
-doc
-  .fillColor("#0F766E")
-  .fontSize(14)
-  .font("Helvetica-Bold")
+  .fontSize(11)
   .text(
     "EARNINGS",
-    40,
-    doc.y,
+    earningsX,
+    y,
     {
-      width: 515,
+      width: columnWidth,
+      align: "center",
+    }
+  );
+
+doc
+  .text(
+    "DEDUCTIONS",
+    deductionsX,
+    y,
+    {
+      width: columnWidth,
       align: "center",
     }
   );
 
 doc.fillColor("black");
 
-doc.moveDown(1);
+y += 18;
 
-doc.fontSize(11);
+const earnings = [
+  [
+    "Basic Earned",
+    formatCurrency(
+      payroll.earned_basic || 0
+    ),
+  ],
+  [
+    "HRA Earned",
+    formatCurrency(
+      payroll.earned_hra || 0
+    ),
+  ],
+  [
+    "Allowance Earned",
+    formatCurrency(
+      payroll.earned_allowance || 0
+    ),
+  ],
+  [
+    "Bonus",
+    formatCurrency(
+      payroll.bonus || 0
+    ),
+  ],
+  [
+    "Special Allowance",
+    formatCurrency(
+      payroll.special_allowance || 0
+    ),
+  ],
+  [
+    "Overtime",
+    formatCurrency(
+      payroll.system_overtime || 0
+    ),
+  ],
+];
 
-doc.text(
-  "Basic Earned :",
-  infoLeftX
-);
+const deductions = [
+  [
+    "PF",
+    formatCurrency(
+      payroll.pf || 0
+    ),
+  ],
+  [
+    "PT",
+    formatCurrency(
+      payroll.pt || 0
+    ),
+  ],
+  [
+    "LIC",
+    formatCurrency(
+      payroll.lic || 0
+    ),
+  ],
+  [
+    "Advance",
+    formatCurrency(
+      payroll.advance_amount || 0
+    ),
+  ],
+  [
+    "Electricity Bill",
+    formatCurrency(
+      payroll.electricity_bill || 0
+    ),
+  ],
+  [
+    "Fixed Deduction",
+    formatCurrency(
+      payroll.salary_structure_deduction ||
+        0
+    ),
+  ],
+  [
+    "System Fine",
+    formatCurrency(
+      payroll.system_fine || 0
+    ),
+  ],
+];
 
-doc.text(
-  formatCurrency(
-    payroll.earned_basic || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
+const drawAmountRows = (
+  rows: string[][],
+  x: number,
+  startY: number
+) => {
+  let rowY = startY;
 
-doc.text(
-  "HRA Earned :",
-  infoLeftX
-);
+  rows.forEach(
+    ([label, value]) => {
+      doc
+        .font("Helvetica")
+        .fontSize(8.5)
+        .text(
+          label,
+          x,
+          rowY,
+          {
+            width: columnWidth - 95,
+          }
+        );
 
-doc.text(
-  formatCurrency(
-    payroll.earned_hra || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
+      doc
+        .text(
+          value,
+          x + columnWidth - 155,
+          rowY,
+          {
+            width: 155,
+            align: "right",
+          }
+        );
 
-doc.text(
-  "Allowance Earned :",
-  infoLeftX
-);
+      rowY += 14;
+    }
+  );
 
-doc.text(
-  formatCurrency(
-    payroll.earned_allowance || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
+  return rowY;
+};
 
-doc.text(
-  "Bonus :",
-  infoLeftX
-);
+const earningsEndY =
+  drawAmountRows(
+    earnings,
+    earningsX,
+    y
+  );
 
-doc.text(
-  formatCurrency(
-    payroll.bonus || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
+const deductionsEndY =
+  drawAmountRows(
+    deductions,
+    deductionsX,
+    y
+  );
 
-doc.text(
-  "Special Allowance :",
-  infoLeftX
-);
+y =
+  Math.max(
+    earningsEndY,
+    deductionsEndY
+  ) + 3;
 
-doc.text(
-  formatCurrency(
-    payroll.special_allowance || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
+drawLine(y);
 
-doc.text(
-  "Overtime :",
-  infoLeftX
-);
-
-doc.text(
-  formatCurrency(
-    payroll.system_overtime || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
-
-doc.moveDown();
+y += 7;
 
 doc
   .font("Helvetica-Bold")
+  .fontSize(9)
   .text(
-    "Total Earnings :",
-    infoLeftX
+    "Total Earnings",
+    earningsX,
+    y,
+    {
+      width: columnWidth - 100,
+    }
   );
 
 doc.text(
   formatCurrency(
     payroll.total_earnings || 0
   ),
-  350,
-  doc.y - 14,
+  earningsX +
+    columnWidth -
+    155,
+  y,
   {
-    width: 150,
-    align: "right",
-  }
-);
-
-doc.fontSize(12).font("Helvetica-Bold");
-
-doc.moveDown();
-
-doc.moveTo(40, doc.y)
-   .lineTo(555, doc.y)
-   .stroke();
-
-doc.moveDown();
-
-
-doc
-  .fillColor("#0F766E")
-  .fontSize(14)
-  .font("Helvetica-Bold")
-  .text(
-    "DEDUCTIONS",
-    40,
-    doc.y,
-    {
-      width: 515,
-      align: "center",
-    }
-  );
-
-doc.fillColor("black");
-
-doc.moveDown();
-
-doc
-  .font("Helvetica-Bold")
-  .fontSize(11);
-
-doc.text(
-  "PF :",
-  infoLeftX
-);
-
-doc.text(
-  formatCurrency(
-    payroll.pf || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
+    width: 155,
     align: "right",
   }
 );
 
 doc.text(
-  "PT :",
-  infoLeftX
-);
-
-doc.text(
-  formatCurrency(
-    payroll.pt || 0
-  ),
-  350,
-  doc.y - 14,
+  "Total Deductions",
+  deductionsX,
+  y,
   {
-    width: 150,
-    align: "right",
+    width: columnWidth - 100,
   }
 );
-
-doc.text(
-  "LIC :",
-  infoLeftX
-);
-
-doc.text(
-  formatCurrency(
-    payroll.lic || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
-
-doc.text(
-  "Advance :",
-  infoLeftX
-);
-
-doc.text(
-  formatCurrency(
-    payroll.advance_amount || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
-
-doc.text(
-  "Electricity Bill :",
-  infoLeftX
-);
-
-doc.text(
-  formatCurrency(
-    payroll.electricity_bill || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
-
-doc.text(
-  "Fixed Deduction :",
-  infoLeftX
-);
-
-doc.text(
-  formatCurrency(
-    payroll.salary_structure_deduction || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
-
-doc.text(
-  "System Fine :",
-  infoLeftX
-);
-
-doc.text(
-  formatCurrency(
-    payroll.system_fine || 0
-  ),
-  350,
-  doc.y - 14,
-  {
-    width: 150,
-    align: "right",
-  }
-);
-
-doc.moveDown();
-
-doc
-  .fontSize(12)
-  .font("Helvetica-Bold")
-  .text(
-    "Total Deductions :",
-    infoLeftX
-  );
 
 doc.text(
   formatCurrency(
     payroll.total_deductions || 0
   ),
-  350,
-  doc.y - 14,
+  deductionsX +
+    columnWidth -
+    155,
+  y,
   {
-    width: 150,
+    width: 155,
     align: "right",
   }
 );
-doc.addPage();
-doc.fillColor("black");
-doc.font("Helvetica");
 
-doc.moveDown();
+y += 20;
 
-doc.moveTo(40, doc.y)
-   .lineTo(555, doc.y)
-   .stroke();
+drawLine(y);
 
-doc.moveDown();
+/* =========================================================
+   NET PAYABLE
+   ========================================================= */
 
-console.log(
-  "Before Net Payable Y:",
-  doc.y
-);
-
-/* ==========================
-   NET PAYABLE PAGE
-========================== */
+y += 10;
 
 doc
-  .fontSize(24)
-  .font("Helvetica-Bold")
   .fillColor("#0F766E")
+  .font("Helvetica-Bold")
+  .fontSize(12)
   .text(
     "NET PAYABLE",
+    pageLeft,
+    y,
     {
-      align: "center"
+      width: pageWidth,
+      align: "center",
     }
   );
 
-doc.moveDown(2);
+y += 18;
 
 doc
-  .rect(
-    80,
-    200,
-    430,
-    150
-  )
-  .lineWidth(2)
-  .stroke();
-
-doc
-  .fontSize(36)
-  .font("Helvetica-Bold")
   .fillColor("black")
+  .font("Helvetica-Bold")
+  .fontSize(18)
   .text(
     formatCurrency(
       payroll.net_salary || 0
     ),
-    80,
-    255,
+    pageLeft,
+    y,
     {
-      width: 430,
-      align: "center"
+      width: pageWidth,
+      align: "center",
     }
   );
 
-doc.moveDown(10);
+y += 28;
 
-const footerY = 700;
+/* =========================================================
+   SIGNATURE + FOOTER
+   ========================================================= */
+
+const signatureAreaY = y;
+
+if (
+  organization?.signature_url
+) {
+  try {
+    doc.image(
+      `.${organization.signature_url}`,
+      430,
+      signatureAreaY,
+      {
+        fit: [90, 40],
+      }
+    );
+  } catch (error) {
+    console.error(
+      "Signature not found"
+    );
+  }
+}
 
 doc
-  .moveTo(40, footerY)
-  .lineTo(555, footerY)
-  .stroke("#D1D5DB");
-
-doc
-  .fontSize(9)
+  .font("Helvetica")
+  .fontSize(8)
   .fillColor("gray")
   .text(
-    `Generated On: ${new Date().toLocaleDateString("en-GB")}`,
-    40,
-    footerY + 10,
+    `Generated On: ${new Date().toLocaleDateString(
+      "en-GB"
+    )}`,
+    pageLeft,
+    signatureAreaY + 8,
     {
-      width: 515,
-      align: "center",
+      width: 230,
     }
   );
 
 doc
   .text(
     "Generated electronically by StaffCore Workforce Management System",
-    40,
-    footerY + 25,
+    pageLeft,
+    signatureAreaY + 21,
     {
-      width: 515,
-      align: "center",
+      width: 300,
     }
   );
 
-doc.moveDown(3);
-
-const signatureY = 620;
-
-if (
-  organization?.signature_url
-) {
-
-  try {
-
-const signatureY = 620;
-
-doc.image(
-  `.${organization.signature_url}`,
-  400,
-  signatureY,
-      {
-        fit: [120, 60],
-      }
-    );
-
-  } catch (error) {
-
-    console.error(
-      "Signature not found"
-    );
-
-  }
-}
-
-doc.moveDown(4);
-
 doc
-  .fontSize(11)
+  .fillColor("black")
+  .font("Helvetica-Bold")
+  .fontSize(9)
   .text(
     organization?.authorized_signatory ||
-    "Authorized Signatory",
-    380,
-    signatureY + 70,
+      "Authorized Signatory",
+    350,
+    signatureAreaY + 43,
     {
+      width: 205,
       align: "center",
     }
   );
 
 doc
-  .fontSize(10)
+  .font("Helvetica")
+  .fontSize(8)
   .text(
     organization?.authorized_designation ||
-    "",
-    380,
-    signatureY + 90,
+      "",
+    350,
+    signatureAreaY + 56,
     {
+      width: 205,
       align: "center",
     }
   );
 
-doc.end()
+doc.end();
 
   } catch (error) {
 
@@ -969,6 +984,26 @@ export const getSalarySlips = async (
   res: Response
 ): Promise<void> => {
   try {
+
+    const currentDateParts =
+  new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "numeric",
+  }).formatToParts(new Date());
+
+const currentYear = Number(
+  currentDateParts.find(
+    (part) => part.type === "year"
+  )?.value
+);
+
+const currentMonth = Number(
+  currentDateParts.find(
+    (part) => part.type === "month"
+  )?.value
+);
+
     const result = await pool.query(`
       SELECT
         p.id,
@@ -1028,11 +1063,23 @@ export const getSalarySlips = async (
       LEFT JOIN departments d
         ON e.department_id = d.id
 
+      WHERE
+        p.payroll_year < $1
+        OR (
+          p.payroll_year = $1
+          AND p.payroll_month < $2
+        )
+
       ORDER BY
         p.payroll_year DESC,
         p.payroll_month DESC,
         e.full_name ASC
-    `);
+    `,
+    [
+      currentYear,
+      currentMonth,
+    ]
+  );
 
     res.status(200).json({
       success: true,

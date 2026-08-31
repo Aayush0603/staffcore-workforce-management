@@ -3,6 +3,44 @@ import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
 import pool from "../config/db";
 
+
+const isCompletedPayrollMonth = (
+  payrollMonth: number,
+  payrollYear: number
+): boolean => {
+  const currentDateParts =
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "numeric",
+    }).formatToParts(new Date());
+
+  const currentYear = Number(
+    currentDateParts.find(
+      (part) => part.type === "year"
+    )?.value
+  );
+
+  const currentMonth = Number(
+    currentDateParts.find(
+      (part) => part.type === "month"
+    )?.value
+  );
+
+  if (payrollYear < currentYear) {
+    return true;
+  }
+
+  if (
+    payrollYear === currentYear &&
+    payrollMonth < currentMonth
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
 export const downloadPayrollExcel = async (
   req: Request,
   res: Response
@@ -10,6 +48,36 @@ export const downloadPayrollExcel = async (
   try {
 
     const { month, year } = req.query;
+
+    const payrollMonth = Number(month);
+const payrollYear = Number(year);
+
+if (
+  !Number.isInteger(payrollMonth) ||
+  payrollMonth < 1 ||
+  payrollMonth > 12 ||
+  !Number.isInteger(payrollYear)
+) {
+  res.status(400).json({
+    success: false,
+    message: "Invalid month or year",
+  });
+  return;
+}
+
+if (
+  !isCompletedPayrollMonth(
+    payrollMonth,
+    payrollYear
+  )
+) {
+  res.status(400).json({
+    success: false,
+    message:
+      "Payroll report can only be generated after the selected month has ended.",
+  });
+  return;
+}
 
     const result = await pool.query(
   `
@@ -33,7 +101,7 @@ export const downloadPayrollExcel = async (
 
   ORDER BY e.full_name
   `,
-  [month, year]
+  [payrollMonth, payrollYear]
 );
 
     const workbook =
@@ -41,7 +109,7 @@ export const downloadPayrollExcel = async (
 
     const worksheet =
       workbook.addWorksheet(
-        `Payroll ${month}-${year}`
+        `Payroll ${payrollMonth}-${payrollYear}`
       );
 
     worksheet.columns = [
@@ -145,7 +213,7 @@ export const downloadPayrollExcel = async (
 
     res.setHeader(
       "Content-Disposition",
-      `attachment; filename=Payroll_${month}_${year}.xlsx`
+      `attachment; filename=Payroll_${payrollMonth}_${payrollYear}.xlsx`
     );
 
     await workbook.xlsx.write(res);
@@ -173,6 +241,36 @@ export const downloadPayrollPdf = async (
 
     const { month, year } = req.query;
 
+    const payrollMonth = Number(month);
+const payrollYear = Number(year);
+
+if (
+  !Number.isInteger(payrollMonth) ||
+  payrollMonth < 1 ||
+  payrollMonth > 12 ||
+  !Number.isInteger(payrollYear)
+) {
+  res.status(400).json({
+    success: false,
+    message: "Invalid month or year",
+  });
+  return;
+}
+
+if (
+  !isCompletedPayrollMonth(
+    payrollMonth,
+    payrollYear
+  )
+) {
+  res.status(400).json({
+    success: false,
+    message:
+      "Payroll report can only be generated after the selected month has ended.",
+  });
+  return;
+}
+
     const result = await pool.query(
       `
       SELECT
@@ -195,8 +293,16 @@ export const downloadPayrollPdf = async (
 
       ORDER BY e.full_name
       `,
-      [month, year]
+      [payrollMonth, payrollYear]
     );
+
+  const organizationResult = await pool.query(`
+  SELECT *
+  FROM organization_settings
+  LIMIT 1
+`);
+
+const organization = organizationResult.rows[0];
 
     const doc = new PDFDocument({
       margin: 30,
@@ -231,17 +337,76 @@ export const downloadPayrollPdf = async (
   "December",
 ];
 
-    doc
+   if (organization?.logo_url) {
+  try {
+    doc.image(
+      `.${organization.logo_url}`,
+      40,
+      35,
+      {
+        fit: [70, 70],
+      }
+    );
+  } catch (error) {
+    console.error("Logo not found");
+  }
+}
+
+doc
   .fontSize(20)
+  .font("Helvetica-Bold")
   .text(
-    "HOSPITAL MANAGEMENT SYSTEM",
+    organization?.organization_name ||
+      "Hospital",
     {
       align: "center",
     }
   );
 
 doc
-  .fontSize(16)
+  .fontSize(9)
+  .font("Helvetica")
+  .text(
+    organization?.address || "",
+    {
+      align: "center",
+    }
+  );
+
+doc.text(
+  `${organization?.city || ""}, ${
+    organization?.state || ""
+  } - ${organization?.pincode || ""}`,
+  {
+    align: "center",
+  }
+);
+
+if (
+  organization?.phone ||
+  organization?.email
+) {
+  doc.text(
+    [
+      organization?.phone
+        ? `Phone: ${organization.phone}`
+        : "",
+      organization?.email
+        ? `Email: ${organization.email}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" | "),
+    {
+      align: "center",
+    }
+  );
+}
+
+doc
+  .moveDown(0.5)
+  .fontSize(15)
+  .font("Helvetica-Bold")
   .text(
     "PAYROLL REPORT",
     {
@@ -265,7 +430,7 @@ doc.text(
 
 doc.moveDown();
 
-let y = doc.y;
+let y = doc.y + 10;
 
 const drawTableHeader = () => {
 
