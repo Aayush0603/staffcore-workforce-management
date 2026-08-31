@@ -3,130 +3,154 @@ import {
   Routes,
   Route,
 } from "react-router-dom";
-
-import Login from "./pages/Login/Login";
-import Dashboard from "./pages/Dashboard/Dashboard";
+import { lazy, Suspense } from "react";
 
 import ProtectedRoute from "./components/ProtectedRoute/ProtectedRoute";
-import Employees from "./pages/Employees/Employees";
-import Attendance from "./pages/Attendance/Attendance";
-import Payroll from "./pages/Payroll/Payroll";
-import AddEmployee from"./pages/Employees/AddEmployee";
-import SalarySlips from "./pages/SalarySlips/SalarySlips";
-import ShiftManagement from "./pages/ShiftManagement/ShiftManagement";
-import MonthlyAttendance from "./pages/Attendance/MonthlyAttendance";
-import SalaryStructure from "./pages/SalaryStructure/SalaryStructure";
-import OrganizationSettings from "./pages/OrganizationSettings/OrganizationSettings";
-import Profile from "./pages/Profile/Profile";
 
+const Login = lazy(() => import("./pages/Login/Login"));
+const Dashboard = lazy(() => import("./pages/Dashboard/Dashboard"));
+const Employees = lazy(() => import("./pages/Employees/Employees"));
+const Attendance = lazy(() => import("./pages/Attendance/Attendance"));
+const Payroll = lazy(() => import("./pages/Payroll/Payroll"));
+const AddEmployee = lazy(() => import("./pages/Employees/AddEmployee"));
+const SalarySlips = lazy(() => import("./pages/SalarySlips/SalarySlips"));
+const ShiftManagement = lazy(
+  () => import("./pages/ShiftManagement/ShiftManagement")
+);
+const MonthlyAttendance = lazy(
+  () => import("./pages/Attendance/MonthlyAttendance")
+);
+const SalaryStructure = lazy(
+  () => import("./pages/SalaryStructure/SalaryStructure")
+);
+const OrganizationSettings = lazy(
+  () => import("./pages/OrganizationSettings/OrganizationSettings")
+);
+const Profile = lazy(() => import("./pages/Profile/Profile"));
 
 function App() {
   return (
     <BrowserRouter>
-      <Routes>
+      <Suspense
+        fallback={
+          <div
+            style={{
+              minHeight: "100vh",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontSize: "18px",
+            }}
+          >
+            Loading...
+          </div>
+        }
+      >
+        <Routes>
 
-        <Route
-          path="/"
-          element={<Login />}
-        />
+          <Route
+            path="/"
+            element={<Login />}
+          />
 
-        <Route
-          path="/dashboard"
-          element={
-            <ProtectedRoute>
-              <Dashboard />
-            </ProtectedRoute>
-          }
-        />
+          <Route
+            path="/dashboard"
+            element={
+              <ProtectedRoute>
+                <Dashboard />
+              </ProtectedRoute>
+            }
+          />
 
-        <Route
-          path="/employees"
-          element={
+          <Route
+            path="/employees"
+            element={
               <ProtectedRoute>
                 <Employees />
               </ProtectedRoute>
-           }
-         />
+            }
+          />
 
-         <Route
-  path="/shift-management"
-  element={
-    <ProtectedRoute>
-      <ShiftManagement />
-    </ProtectedRoute>
-  }
-/>
+          <Route
+            path="/shift-management"
+            element={
+              <ProtectedRoute>
+                <ShiftManagement />
+              </ProtectedRoute>
+            }
+          />
 
-         <Route
-  path="/attendance"
-  element={
-    <ProtectedRoute>
-      <Attendance />
-    </ProtectedRoute>
-  }
-/>
+          <Route
+            path="/attendance"
+            element={
+              <ProtectedRoute>
+                <Attendance />
+              </ProtectedRoute>
+            }
+          />
 
-<Route
-  path="/attendance/monthly"
-  element={
-    <ProtectedRoute>
-      <MonthlyAttendance />
-    </ProtectedRoute>
-  }
-/>
+          <Route
+            path="/attendance/monthly"
+            element={
+              <ProtectedRoute>
+                <MonthlyAttendance />
+              </ProtectedRoute>
+            }
+          />
 
-<Route
-  path="/salary-structure"
-  element={<SalaryStructure />}
-/>
+          <Route
+            path="/salary-structure"
+            element={<SalaryStructure />}
+          />
 
-<Route
-  path="/payroll"
-  element={
-    <ProtectedRoute>
-      <Payroll />
-    </ProtectedRoute>
-  }
-/>
+          <Route
+            path="/payroll"
+            element={
+              <ProtectedRoute>
+                <Payroll />
+              </ProtectedRoute>
+            }
+          />
 
-<Route
-  path="/salary-slips"
-  element={
-    <ProtectedRoute>
-      <SalarySlips />
-    </ProtectedRoute>
-  }
-/>
+          <Route
+            path="/salary-slips"
+            element={
+              <ProtectedRoute>
+                <SalarySlips />
+              </ProtectedRoute>
+            }
+          />
 
-<Route
-  path="/organization-settings"
-  element={
-    <ProtectedRoute>
-      <OrganizationSettings />
-    </ProtectedRoute>
-  }
-/>
+          <Route
+            path="/organization-settings"
+            element={
+              <ProtectedRoute>
+                <OrganizationSettings />
+              </ProtectedRoute>
+            }
+          />
 
-    <Route
-  path="/employees/add"
-  element={<AddEmployee />}
-/>
+          <Route
+            path="/employees/add"
+            element={<AddEmployee />}
+          />
 
-<Route
-  path="/employees/edit/:id"
-  element={<AddEmployee />}
- />
+          <Route
+            path="/employees/edit/:id"
+            element={<AddEmployee />}
+          />
 
- <Route
-  path="/profile"
-  element={
-    <ProtectedRoute>
-      <Profile />
-    </ProtectedRoute>
-  }
-/>
+          <Route
+            path="/profile"
+            element={
+              <ProtectedRoute>
+                <Profile />
+              </ProtectedRoute>
+            }
+          />
 
-      </Routes>
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }

@@ -8,69 +8,193 @@ export const getDashboardStats = async (
   try {
     /*
      * ---------------------------------------------------------
-     * TOTAL EMPLOYEES
+     * DASHBOARD DATABASE QUERIES
      * ---------------------------------------------------------
      *
-     * Includes both ACTIVE and INACTIVE employees.
+     * These queries are independent of each other, so they are
+     * executed concurrently to avoid unnecessary database
+     * round-trip delays.
      */
-    const totalEmployeesResult = await pool.query(`
-      SELECT COUNT(*) AS count
-      FROM employees
-    `);
+    const [
+      totalEmployeesResult,
+      activeEmployeesResult,
+      todayAttendanceResult,
+      attendanceTrendResult,
+      monthlyPayrollResult,
+    ] = await Promise.all([
+      /*
+       * TOTAL EMPLOYEES
+       */
+      pool.query(`
+        SELECT COUNT(*) AS count
+        FROM employees
+      `),
 
-    /*
-     * ---------------------------------------------------------
-     * ACTIVE EMPLOYEES
-     * ---------------------------------------------------------
-     *
-     * Only ACTIVE employees are considered for today's
-     * attendance calculation.
-     */
-    const activeEmployeesResult = await pool.query(`
-      SELECT COUNT(*) AS count
-      FROM employees
-      WHERE status = 'ACTIVE'
-    `);
+      /*
+       * ACTIVE EMPLOYEES
+       */
+      pool.query(`
+        SELECT COUNT(*) AS count
+        FROM employees
+        WHERE status = 'ACTIVE'
+      `),
 
-    /*
-     * ---------------------------------------------------------
-     * TODAY'S ATTENDANCE
-     * ---------------------------------------------------------
-     *
-     * We count attendance records belonging to ACTIVE
-     * employees only.
-     *
-     * PRESENT + HALF_DAY = employees who attended today.
-     */
-    const todayAttendanceResult = await pool.query(`
-      SELECT
-        COUNT(*) FILTER (
-          WHERE a.status = 'PRESENT'
-        ) AS present,
+      /*
+       * TODAY'S ATTENDANCE
+       */
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (
+            WHERE a.status = 'PRESENT'
+          ) AS present,
 
-        COUNT(*) FILTER (
-          WHERE a.status = 'HALF_DAY'
-        ) AS half_day,
+          COUNT(*) FILTER (
+            WHERE a.status = 'HALF_DAY'
+          ) AS half_day,
 
-        COUNT(*) FILTER (
-          WHERE a.status = 'ABSENT'
-        ) AS absent,
+          COUNT(*) FILTER (
+            WHERE a.status = 'ABSENT'
+          ) AS absent,
 
-        COUNT(*) FILTER (
-          WHERE a.status = 'UNMARKED'
-        ) AS unmarked,
+          COUNT(*) FILTER (
+            WHERE a.status = 'UNMARKED'
+          ) AS unmarked,
 
-        COUNT(*) FILTER (
-          WHERE a.status = 'PAID_LEAVE'
-        ) AS paid_leave
+          COUNT(*) FILTER (
+            WHERE a.status = 'PAID_LEAVE'
+          ) AS paid_leave
 
-      FROM attendance a
-      INNER JOIN employees e
-        ON e.id = a.employee_id
-      WHERE
-        a.attendance_date = CURRENT_DATE
-        AND e.status = 'ACTIVE'
-    `);
+        FROM attendance a
+        INNER JOIN employees e
+          ON e.id = a.employee_id
+        WHERE
+          a.attendance_date = CURRENT_DATE
+          AND e.status = 'ACTIVE'
+      `),
+
+      /*
+       * LAST 7 DAYS ATTENDANCE
+       */
+      pool.query(`
+        WITH dates AS (
+          SELECT
+            generate_series(
+              CURRENT_DATE - INTERVAL '6 days',
+              CURRENT_DATE,
+              INTERVAL '1 day'
+            )::date AS attendance_date
+        ),
+
+        active_employees AS (
+          SELECT id
+          FROM employees
+          WHERE status = 'ACTIVE'
+        ),
+
+        daily_attendance AS (
+          SELECT
+            a.attendance_date,
+
+            COUNT(*) FILTER (
+              WHERE a.status = 'PRESENT'
+            ) AS present,
+
+            COUNT(*) FILTER (
+              WHERE a.status = 'HALF_DAY'
+            ) AS half_day,
+
+            COUNT(*) FILTER (
+              WHERE a.status = 'ABSENT'
+            ) AS recorded_absent,
+
+            COUNT(*) FILTER (
+              WHERE a.status = 'UNMARKED'
+            ) AS unmarked,
+
+            COUNT(*) FILTER (
+              WHERE a.status = 'PAID_LEAVE'
+            ) AS paid_leave
+
+          FROM attendance a
+          INNER JOIN employees e
+            ON e.id = a.employee_id
+
+          WHERE
+            e.status = 'ACTIVE'
+            AND a.attendance_date >=
+              CURRENT_DATE - INTERVAL '6 days'
+            AND a.attendance_date <=
+              CURRENT_DATE
+
+          GROUP BY a.attendance_date
+        )
+
+        SELECT
+          dates.attendance_date,
+
+          COALESCE(
+            daily_attendance.present,
+            0
+          ) AS present,
+
+          COALESCE(
+            daily_attendance.half_day,
+            0
+          ) AS half_day,
+
+          GREATEST(
+            (
+              SELECT COUNT(*)
+              FROM active_employees
+            )
+            -
+            COALESCE(
+              daily_attendance.present,
+              0
+            )
+            -
+            COALESCE(
+              daily_attendance.half_day,
+              0
+            )
+            -
+            COALESCE(
+              daily_attendance.unmarked,
+              0
+            )
+            -
+            COALESCE(
+              daily_attendance.paid_leave,
+              0
+            ),
+            0
+          ) AS absent
+
+        FROM dates
+
+        LEFT JOIN daily_attendance
+          ON daily_attendance.attendance_date =
+            dates.attendance_date
+
+        ORDER BY dates.attendance_date ASC
+      `),
+
+      /*
+       * MONTHLY PAYROLL
+       */
+      pool.query(`
+        SELECT
+          COALESCE(
+            SUM(net_salary),
+            0
+          ) AS total
+        FROM payroll
+        WHERE payroll_month =
+          EXTRACT(MONTH FROM CURRENT_DATE)
+        AND payroll_year =
+          EXTRACT(YEAR FROM CURRENT_DATE)
+      `),
+    ]);
 
     const totalEmployees = Number(
       totalEmployeesResult.rows[0].count
@@ -104,10 +228,6 @@ export const getDashboardStats = async (
      * ---------------------------------------------------------
      * TOTAL PRESENT TODAY
      * ---------------------------------------------------------
-     *
-     * HALF_DAY is also considered attendance for the
-     * dashboard's "Total Present Today" card because the
-     * employee actually worked that day.
      */
     const presentToday =
       present + halfDay;
@@ -116,16 +236,6 @@ export const getDashboardStats = async (
      * ---------------------------------------------------------
      * TOTAL ABSENT TODAY
      * ---------------------------------------------------------
-     *
-     * Employees without an attendance record are considered
-     * absent, unless their attendance is explicitly marked
-     * PAID_LEAVE.
-     *
-     * Employees who already have an ABSENT record are also
-     * included.
-     *
-     * UNMARKED employees are NOT counted as absent because
-     * they have started attendance but have not completed it.
      */
     const absentToday = Math.max(
       activeEmployees -
@@ -137,120 +247,9 @@ export const getDashboardStats = async (
 
     /*
      * ---------------------------------------------------------
-     * LAST 7 DAYS ATTENDANCE
+     * ATTENDANCE TREND
      * ---------------------------------------------------------
-     *
-     * Each row represents one actual calendar date.
-     *
-     * Only ACTIVE employees are included.
-     *
-     * Days with no attendance records are still returned
-     * because generate_series creates all seven dates.
      */
-    const attendanceTrendResult = await pool.query(`
-      WITH dates AS (
-        SELECT
-          generate_series(
-            CURRENT_DATE - INTERVAL '6 days',
-            CURRENT_DATE,
-            INTERVAL '1 day'
-          )::date AS attendance_date
-      ),
-
-      active_employees AS (
-        SELECT id
-        FROM employees
-        WHERE status = 'ACTIVE'
-      ),
-
-      daily_attendance AS (
-        SELECT
-          a.attendance_date,
-
-          COUNT(*) FILTER (
-            WHERE a.status = 'PRESENT'
-          ) AS present,
-
-          COUNT(*) FILTER (
-            WHERE a.status = 'HALF_DAY'
-          ) AS half_day,
-
-          COUNT(*) FILTER (
-            WHERE a.status = 'ABSENT'
-          ) AS recorded_absent,
-
-          COUNT(*) FILTER (
-            WHERE a.status = 'UNMARKED'
-          ) AS unmarked,
-
-          COUNT(*) FILTER (
-            WHERE a.status = 'PAID_LEAVE'
-          ) AS paid_leave
-
-        FROM attendance a
-        INNER JOIN employees e
-          ON e.id = a.employee_id
-
-        WHERE
-          e.status = 'ACTIVE'
-          AND a.attendance_date >=
-            CURRENT_DATE - INTERVAL '6 days'
-          AND a.attendance_date <=
-            CURRENT_DATE
-
-        GROUP BY a.attendance_date
-      )
-
-      SELECT
-        dates.attendance_date,
-
-        COALESCE(
-          daily_attendance.present,
-          0
-        ) AS present,
-
-        COALESCE(
-          daily_attendance.half_day,
-          0
-        ) AS half_day,
-
-        GREATEST(
-          (
-            SELECT COUNT(*)
-            FROM active_employees
-          )
-          -
-          COALESCE(
-            daily_attendance.present,
-            0
-          )
-          -
-          COALESCE(
-            daily_attendance.half_day,
-            0
-          )
-          -
-          COALESCE(
-            daily_attendance.unmarked,
-            0
-          )
-          -
-          COALESCE(
-            daily_attendance.paid_leave,
-            0
-          ),
-          0
-        ) AS absent
-
-      FROM dates
-
-      LEFT JOIN daily_attendance
-        ON daily_attendance.attendance_date =
-          dates.attendance_date
-
-      ORDER BY dates.attendance_date ASC
-    `);
-
     const attendanceTrend =
       attendanceTrendResult.rows.map(
         (row) => ({
@@ -266,20 +265,6 @@ export const getDashboardStats = async (
      * MONTHLY PAYROLL
      * ---------------------------------------------------------
      */
-    const monthlyPayrollResult =
-      await pool.query(`
-        SELECT
-          COALESCE(
-            SUM(net_salary),
-            0
-          ) AS total
-        FROM payroll
-        WHERE payroll_month =
-          EXTRACT(MONTH FROM CURRENT_DATE)
-        AND payroll_year =
-          EXTRACT(YEAR FROM CURRENT_DATE)
-      `);
-
     const monthlyPayroll = Number(
       monthlyPayrollResult.rows[0].total
     );

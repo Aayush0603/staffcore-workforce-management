@@ -403,16 +403,19 @@ const Dashboard = () => {
           </Typography>
 
           <Box
-            sx={{
-              width: "100%",
-              flexGrow: 1,
-              minHeight: 320,
-            }}
-          >
-            <ResponsiveContainer
-              width="100%"
-              height="100%"
-            >
+  sx={{
+    width: "100%",
+    minWidth: 0,
+    height: 320,
+    minHeight: 320,
+  }}
+>
+  <ResponsiveContainer
+    width="100%"
+    height="100%"
+    minWidth={0}
+    minHeight={0}
+  >
               <BarChart
                 data={chartData}
                 margin={{
