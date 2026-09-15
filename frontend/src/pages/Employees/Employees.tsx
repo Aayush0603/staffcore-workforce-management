@@ -46,60 +46,19 @@ const Employees = () => {
   const [selectedDepartments, setSelectedDepartments] = useState<string[]>([]);
   const [selectedStatuses, setSelectedStatuses] = useState<string[]>([]);
 
-  /*
-   * Fallback mock employees.
-   *
-   * IMPORTANT:
-   * Employee status is only ACTIVE or INACTIVE.
-   * Leave is handled separately through attendance/leave management.
-   */
-  const getMockEmployees = () => [
-    {
-      id: 901,
-      employee_code: "E901",
-      full_name: "Sarah Jones",
-      department_name: "Engineering",
-      designation: "Software Engineer",
-      status: "ACTIVE",
-    },
-    {
-      id: 902,
-      employee_code: "E902",
-      full_name: "Michael Smith",
-      department_name: "Engineering",
-      designation: "Project Manager",
-      status: "INACTIVE",
-    },
-    {
-      id: 903,
-      employee_code: "E903",
-      full_name: "Emily Davis",
-      department_name: "HR",
-      designation: "HR Manager",
-      status: "ACTIVE",
-    },
-    {
-      id: 904,
-      employee_code: "E904",
-      full_name: "David Lee",
-      department_name: "Sales",
-      designation: "Sales Lead",
-      status: "INACTIVE",
-    },
-  ];
 
   const fetchEmployees = async () => {
     try {
       const data = await getEmployees();
 
-      if (data && data.data && data.data.length > 0) {
+      if (data && data.data) {
         setEmployees(data.data);
       } else {
-        setEmployees(getMockEmployees());
+        setEmployees([]);
       }
     } catch (error) {
       console.error(error);
-      setEmployees(getMockEmployees());
+      setEmployees([]);
     }
   };
 
