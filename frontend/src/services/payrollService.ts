@@ -13,15 +13,33 @@ export const getPayrolls = async (
 
 export const generatePayroll = async (
   month: number,
+  year: number,
+  cutoffDate?: string
+) => {
+  const payload: { month: number; year: number; cutoff_date?: string } = {
+    month,
+    year,
+  };
+
+  if (cutoffDate && cutoffDate.trim()) {
+    payload.cutoff_date = cutoffDate.trim();
+  }
+
+  const response = await api.post("/payroll/generate", payload);
+
+  return response.data;
+};
+
+export const finalizePayroll = async (
+  employeeId: number,
+  month: number,
   year: number
 ) => {
-  const response = await api.post(
-    "/payroll/generate",
-    {
-      month,
-      year
-    }
-  );
+  const response = await api.post("/payroll/finalize", {
+    employee_id: employeeId,
+    month,
+    year,
+  });
 
   return response.data;
 };

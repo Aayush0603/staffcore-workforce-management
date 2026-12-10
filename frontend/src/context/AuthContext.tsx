@@ -1,3 +1,4 @@
+
 import {
   createContext,
   useContext,
@@ -5,147 +6,134 @@ import {
   useState,
 } from "react";
 
-import {
-  getCurrentUser,
-} from "../services/authService";
-
-import type {
-  AuthUser,
-} from "../services/authService";
+import { getCurrentUser, logoutUser } from "../services/authService";
+import type { AuthUser } from "../services/authService";
 
 interface AuthContextType {
   isAuthenticated: boolean;
   user: AuthUser | null;
   loading: boolean;
-  login: (
-    token: string
-  ) => Promise<void>;
-  logout: () => void;
+  login: (token: string) => Promise<void>;
+  logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
 
-const AuthContext =
-  createContext<AuthContextType | undefined>(
-    undefined
-  );
+const AuthContext = createContext<AuthContextType | undefined>(
+  undefined
+);
 
 export const AuthProvider = ({
   children,
 }: {
   children: React.ReactNode;
 }) => {
-  const [isAuthenticated, setIsAuthenticated] =
-    useState(
-      !!localStorage.getItem("token")
-    );
-
-  const [user, setUser] =
-    useState<AuthUser | null>(null);
-
-  const [loading, setLoading] =
-    useState(true);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [loading, setLoading] = useState(true);
 
   /*
-   * Load current user whenever an existing
-   * JWT token is found.
+   * Verify an existing session on application startup.
+   * A stored token alone does not establish authentication.
    */
-  const loadCurrentUser =
-    async () => {
-      const token =
-        localStorage.getItem("token");
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadCurrentUser = async () => {
+      const token = localStorage.getItem("token");
 
       if (!token) {
-        setUser(null);
-        setIsAuthenticated(false);
-        setLoading(false);
+        if (!cancelled) {
+          setUser(null);
+          setIsAuthenticated(false);
+          setLoading(false);
+        }
         return;
       }
 
       try {
-        const response =
-          await getCurrentUser();
+        const response = await getCurrentUser();
 
-        setUser(response.data);
-        setIsAuthenticated(true);
+        if (!cancelled) {
+          setUser(response.data);
+          setIsAuthenticated(true);
+        }
       } catch (error) {
-        console.error(
-          "Failed to load current user:",
-          error
-        );
+        console.error("Failed to verify current user:", error);
 
-        localStorage.removeItem(
-          "token"
-        );
-
-        setUser(null);
-        setIsAuthenticated(false);
+        if (!cancelled) {
+          /*
+           * The Axios interceptor clears the token on 401.
+           * For network/server errors, retain the token but
+           * do not grant access without a verified profile.
+           */
+          setUser(null);
+          setIsAuthenticated(false);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
-  useEffect(() => {
-    loadCurrentUser();
+    void loadCurrentUser();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   /*
-   * Login
+   * Complete login only after the profile is verified.
    */
-  const login = async (
-    token: string
-  ) => {
-    localStorage.setItem(
-      "token",
-      token
-    );
+  const login = async (token: string): Promise<void> => {
+    localStorage.setItem("token", token);
+    setUser(null);
+    setIsAuthenticated(false);
 
-    setIsAuthenticated(true);
-
-    /*
-     * Fetch the complete profile
-     * immediately after login.
-     */
     try {
-      const response =
-        await getCurrentUser();
-
-      setUser(response.data);
-    } catch (error) {
-      console.error(
-        "Failed to load user after login:",
-        error
-      );
-    }
-  };
-
-  /*
-   * Refresh user information.
-   */
-  const refreshUser = async () => {
-    try {
-      const response =
-        await getCurrentUser();
+      const response = await getCurrentUser();
 
       setUser(response.data);
       setIsAuthenticated(true);
     } catch (error) {
-      console.error(
-        "Failed to refresh user:",
-        error
-      );
+      localStorage.removeItem("token");
+      localStorage.removeItem("user");
+      setUser(null);
+      setIsAuthenticated(false);
+
+      throw error;
     }
   };
 
   /*
-   * Logout
+   * Refresh the current user's profile.
    */
-  const logout = () => {
-    localStorage.removeItem(
-      "token"
-    );
+  const refreshUser = async (): Promise<void> => {
+    const response = await getCurrentUser();
 
-    setUser(null);
-    setIsAuthenticated(false);
+    setUser(response.data);
+    setIsAuthenticated(true);
+  };
+
+  /*
+   * Logout.
+   */
+  const logout = async (): Promise<void> => {
+    try {
+      if (localStorage.getItem("token")) {
+        await logoutUser();
+      }
+    } catch (error) {
+      // Stale/expired tokens (401) or network errors still clear local session state.
+      console.warn("Logout request failed; clearing local session:", error);
+    } finally {
+      localStorage.removeItem("token");
+      localStorage.removeItem("user");
+
+      setUser(null);
+      setIsAuthenticated(false);
+    }
   };
 
   return (
@@ -165,8 +153,7 @@ export const AuthProvider = ({
 };
 
 export const useAuth = () => {
-  const context =
-    useContext(AuthContext);
+  const context = useContext(AuthContext);
 
   if (!context) {
     throw new Error(

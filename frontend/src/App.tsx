@@ -28,6 +28,14 @@ const OrganizationSettings = lazy(
 );
 const Profile = lazy(() => import("./pages/Profile/Profile"));
 
+const UserManagement = lazy(
+  () => import("./pages/UserManagement/UserManagement")
+);
+
+const AuditLogs = lazy(
+  () => import("./pages/AuditLogs/AuditLogs")
+);
+
 function App() {
   return (
     <BrowserRouter>
@@ -52,11 +60,15 @@ function App() {
             path="/"
             element={<Login />}
           />
+          <Route
+            path="/login"
+            element={<Login />}
+          />
 
           <Route
             path="/dashboard"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <Dashboard />
               </ProtectedRoute>
             }
@@ -65,7 +77,7 @@ function App() {
           <Route
             path="/employees"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <Employees />
               </ProtectedRoute>
             }
@@ -74,7 +86,7 @@ function App() {
           <Route
             path="/shift-management"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <ShiftManagement />
               </ProtectedRoute>
             }
@@ -83,7 +95,7 @@ function App() {
           <Route
             path="/attendance"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <Attendance />
               </ProtectedRoute>
             }
@@ -92,21 +104,25 @@ function App() {
           <Route
             path="/attendance/monthly"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <MonthlyAttendance />
               </ProtectedRoute>
             }
           />
 
           <Route
-            path="/salary-structure"
-            element={<SalaryStructure />}
-          />
+  path="/salary-structure"
+  element={
+    <ProtectedRoute allowedRoles={["ADMIN"]}>
+      <SalaryStructure />
+    </ProtectedRoute>
+  }
+/>
 
           <Route
             path="/payroll"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <Payroll />
               </ProtectedRoute>
             }
@@ -115,7 +131,7 @@ function App() {
           <Route
             path="/salary-slips"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <SalarySlips />
               </ProtectedRoute>
             }
@@ -124,30 +140,56 @@ function App() {
           <Route
             path="/organization-settings"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <OrganizationSettings />
               </ProtectedRoute>
             }
           />
 
           <Route
-            path="/employees/add"
-            element={<AddEmployee />}
-          />
+  path="/employees/add"
+  element={
+    <ProtectedRoute allowedRoles={["ADMIN"]}>
+      <AddEmployee />
+    </ProtectedRoute>
+  }
+/>
 
           <Route
-            path="/employees/edit/:id"
-            element={<AddEmployee />}
-          />
+  path="/employees/edit/:id"
+  element={
+    <ProtectedRoute allowedRoles={["ADMIN"]}>
+      <AddEmployee />
+    </ProtectedRoute>
+  }
+/>
 
           <Route
             path="/profile"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
                 <Profile />
               </ProtectedRoute>
             }
           />
+
+          <Route
+  path="/user-management"
+  element={
+    <ProtectedRoute allowedRoles={["ADMIN"]}>
+      <UserManagement />
+    </ProtectedRoute>
+  }
+/>
+
+<Route
+  path="/audit-logs"
+  element={
+    <ProtectedRoute allowedRoles={["ADMIN"]}>
+      <AuditLogs />
+    </ProtectedRoute>
+  }
+/>
 
         </Routes>
       </Suspense>

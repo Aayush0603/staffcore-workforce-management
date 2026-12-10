@@ -56,11 +56,12 @@ export const getMonthlyAttendance =
   async (
     id: number,
     data: {
-  status: string;
-  remarks: string;
-  overtime_hours: number;
-  fine_minutes: number;
-}
+      status: string;
+      remarks: string;
+      overtime_hours: number;
+      fine_minutes: number;
+      override_reason?: string;
+    }
   ) => {
 
     const response =
@@ -104,6 +105,18 @@ export const getMonthlyAttendance =
   export const syncAttendanceMachine = async () => {
   const response = await api.post(
     "/attendance-machine/sync"
+  );
+
+  return response.data;
+};
+
+export const clearAttendanceOverride = async (
+  id: number | string,
+  clear_reason: string
+) => {
+  const response = await api.post(
+    `/attendance/${id}/clear-override`,
+    { clear_reason }
   );
 
   return response.data;

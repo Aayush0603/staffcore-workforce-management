@@ -2,13 +2,10 @@ import { Router } from "express";
 
 import {
   downloadSalarySlip,
-  getSalarySlips
+  getSalarySlips,
 } from "../controllers/salarySlip.controller";
-import { authenticateToken }
-from "../middleware/auth.middleware";
-
-import { authorizeRoles }
-from "../middleware/role.middleware";
+import { authenticateToken } from "../middleware/auth.middleware";
+import { authorizeRoles } from "../middleware/role.middleware";
 
 const router = Router();
 

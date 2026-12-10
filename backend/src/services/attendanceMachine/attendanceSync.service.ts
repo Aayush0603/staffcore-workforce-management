@@ -8,6 +8,10 @@ import {
   ProcessedAttendance,
 } from "./types";
 
+import {
+  calculateAttendanceFromHours,
+} from "../attendance/attendanceCalculation.service";
+
 export interface AttendanceSyncResult {
   processed: number;
   inserted: number;
@@ -21,7 +25,277 @@ export interface AttendanceSyncResult {
     workDate: string;
     action: string;
     message: string;
+    code?: string;
   }>;
+}
+
+export interface MachineAttendanceValues {
+  machineStatus: string;
+  machineTotalHours: number;
+  machineOvertimeHours: number;
+  machineCheckIn: string | null;
+  machineCheckOut: string | null;
+}
+
+export interface ExistingAttendanceRecord {
+  id: number;
+  employee_id?: number | null;
+  attendance_date?: string | Date | null;
+  check_in?: string | Date | null;
+  check_out?: string | Date | null;
+  total_hours?: number | string | null;
+  overtime_hours?: number | string | null;
+  status?: string | null;
+  remarks?: string | null;
+  fine_minutes?: number | string | null;
+  is_manual_override?: boolean | null;
+  override_user_id?: number | null;
+  override_at?: string | Date | null;
+  override_reason?: string | null;
+  machine_status?: string | null;
+  machine_total_hours?: number | string | null;
+  machine_overtime_hours?: number | string | null;
+  machine_check_in?: string | Date | null;
+  machine_check_out?: string | Date | null;
+  has_machine_conflict?: boolean | null;
+  conflict_details?: string | null;
+}
+
+export interface ConflictDetectionResult {
+  hasConflict: boolean;
+  conflictDetails: string | null;
+  differences: string[];
+}
+
+/**
+ * Validates calendar components to reject dates like February 30th.
+ */
+function isValidCalendarComponents(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number
+): boolean {
+  if (year < 1970 || year > 2100) return false;
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > 31) return false;
+  if (hour < 0 || hour > 23) return false;
+  if (minute < 0 || minute > 59) return false;
+  if (second < 0 || second > 59) return false;
+
+  const isLeap =
+    (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [
+    31,
+    isLeap ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ];
+
+  return day <= daysInMonth[month - 1];
+}
+
+const NAIVE_TIMESTAMP_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$/;
+
+const EXPLICIT_TZ_TIMESTAMP_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}(?::?\d{2})?)$/;
+
+/**
+ * Safe timestamp comparison helper.
+ *
+ * Rules:
+ * 1. Preserves timestamps that already contain an explicit timezone offset (+HH:mm or Z).
+ * 2. Interprets timezone-naive hospital timestamps (YYYY-MM-DD HH:mm:ss or YYYY-MM-DDTHH:mm:ss)
+ *    strictly as Indian Standard Time (IST, +05:30) to eliminate Windows/Linux host OS timezone distortion.
+ * 3. Supports 1 to 6 decimal digits for fractional seconds (PostgreSQL microsecond text output).
+ * 4. Does NOT parse naive timestamps through the host timezone.
+ * 5. Rejects invalid calendar dates and invalid timestamps safely by returning null.
+ * 6. Returns UTC epoch milliseconds for consistent instant comparison.
+ */
+export const getTimestampMs = (
+  val: string | Date | null | undefined
+): number | null => {
+  if (!val) return null;
+
+  if (val instanceof Date) {
+    const time = val.getTime();
+    return isNaN(time) ? null : time;
+  }
+
+  if (typeof val !== "string") {
+    return null;
+  }
+
+  const trimmed = val.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const pad = (n: number) => String(n).padStart(2, "0");
+
+  // Case A: Explicit timezone offset or Z
+  const tzMatch = EXPLICIT_TZ_TIMESTAMP_REGEX.exec(trimmed);
+  if (tzMatch) {
+    const year = parseInt(tzMatch[1], 10);
+    const month = parseInt(tzMatch[2], 10);
+    const day = parseInt(tzMatch[3], 10);
+    const hour = parseInt(tzMatch[4], 10);
+    const minute = parseInt(tzMatch[5], 10);
+    const second = parseInt(tzMatch[6], 10);
+    const msStr = tzMatch[7] ? tzMatch[7].padEnd(3, "0").slice(0, 3) : "";
+    const tzOffset = tzMatch[8];
+
+    if (!isValidCalendarComponents(year, month, day, hour, minute, second)) {
+      return null;
+    }
+
+    const normalizedIso = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(second)}${msStr ? "." + msStr : ""}${tzOffset}`;
+    const time = new Date(normalizedIso).getTime();
+    return isNaN(time) ? null : time;
+  }
+
+  // Case B: Timezone-naive timestamp (assume hospital local time = IST +05:30)
+  const naiveMatch = NAIVE_TIMESTAMP_REGEX.exec(trimmed);
+  if (naiveMatch) {
+    const year = parseInt(naiveMatch[1], 10);
+    const month = parseInt(naiveMatch[2], 10);
+    const day = parseInt(naiveMatch[3], 10);
+    const hour = parseInt(naiveMatch[4], 10);
+    const minute = parseInt(naiveMatch[5], 10);
+    const second = parseInt(naiveMatch[6], 10);
+    const msStr = naiveMatch[7] ? naiveMatch[7].padEnd(3, "0").slice(0, 3) : "";
+
+    if (!isValidCalendarComponents(year, month, day, hour, minute, second)) {
+      return null;
+    }
+
+    const isoWithIST = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(second)}${msStr ? "." + msStr : ""}+05:30`;
+    const time = new Date(isoWithIST).getTime();
+    return isNaN(time) ? null : time;
+  }
+
+  return null;
+};
+
+/**
+ * Compare active manual attendance values with latest machine calculation.
+ *
+ * Explicit Conflict Rules:
+ * 1. Status: compares trimmed strings.
+ * 2. Total hours: compares numbers rounded to 2 decimal places (PostgreSQL NUMERIC(5,2)).
+ * 3. Overtime hours: compares numbers rounded to 2 decimal places.
+ * 4. Check-in: only compared if machine calculation exists (non-null). Matches by UTC epoch ms.
+ * 5. Check-out: only compared if machine calculation exists (non-null). Matches by UTC epoch ms.
+ * Null timestamps on both sides do not conflict. Missing machine checkout does not conflict.
+ */
+export function detectMachineConflict(
+  existing: ExistingAttendanceRecord,
+  machine: MachineAttendanceValues
+): ConflictDetectionResult {
+  const differences: string[] = [];
+
+  // 1. Status comparison
+  const manualStatus = existing.status ? String(existing.status).trim() : null;
+  const machineStatus = machine.machineStatus ? String(machine.machineStatus).trim() : null;
+  if (machineStatus && manualStatus !== machineStatus) {
+    differences.push(
+      `status: manual '${manualStatus ?? "NULL"}' vs machine '${machineStatus}'`
+    );
+  }
+
+  // 2. Total hours comparison (rounded to 2 decimal places)
+  const manualHours =
+    existing.total_hours !== null && existing.total_hours !== undefined
+      ? Number(Number(existing.total_hours).toFixed(2))
+      : 0;
+  const machineHours = Number(Number(machine.machineTotalHours).toFixed(2));
+  if (manualHours !== machineHours) {
+    differences.push(
+      `total_hours: manual ${manualHours.toFixed(2)} vs machine ${machineHours.toFixed(2)}`
+    );
+  }
+
+  // 3. Overtime hours comparison (rounded to 2 decimal places)
+  const manualOvertime =
+    existing.overtime_hours !== null && existing.overtime_hours !== undefined
+      ? Number(Number(existing.overtime_hours).toFixed(2))
+      : 0;
+  const machineOvertime = Number(Number(machine.machineOvertimeHours).toFixed(2));
+  if (manualOvertime !== machineOvertime) {
+    differences.push(
+      `overtime_hours: manual ${manualOvertime.toFixed(2)} vs machine ${machineOvertime.toFixed(2)}`
+    );
+  }
+
+  // 4. Check-in timestamp comparison
+  // Only compare when a valid machine calculation exists
+  if (machine.machineCheckIn !== null && machine.machineCheckIn !== undefined) {
+    const manualInMs = getTimestampMs(existing.check_in);
+    const machineInMs = getTimestampMs(machine.machineCheckIn);
+    if (manualInMs === null) {
+      differences.push(
+        `check_in: manual is null vs machine '${machine.machineCheckIn}'`
+      );
+    } else if (manualInMs !== machineInMs) {
+      differences.push(
+        `check_in: manual '${existing.check_in}' vs machine '${machine.machineCheckIn}'`
+      );
+    }
+  }
+
+  // 5. Check-out timestamp comparison
+  // Only compare when a valid machine calculation exists
+  if (machine.machineCheckOut !== null && machine.machineCheckOut !== undefined) {
+    const manualOutMs = getTimestampMs(existing.check_out);
+    const machineOutMs = getTimestampMs(machine.machineCheckOut);
+    if (manualOutMs === null) {
+      differences.push(
+        `check_out: manual is null vs machine '${machine.machineCheckOut}'`
+      );
+    } else if (manualOutMs !== machineOutMs) {
+      differences.push(
+        `check_out: manual '${existing.check_out}' vs machine '${machine.machineCheckOut}'`
+      );
+    }
+  }
+
+  const hasConflict = differences.length > 0;
+  const conflictDetails = hasConflict
+    ? JSON.stringify({
+        differences,
+        manual: {
+          status: existing.status,
+          total_hours: existing.total_hours,
+          overtime_hours: existing.overtime_hours,
+          check_in: existing.check_in,
+          check_out: existing.check_out,
+        },
+        machine: {
+          status: machine.machineStatus,
+          total_hours: machine.machineTotalHours,
+          overtime_hours: machine.machineOvertimeHours,
+          check_in: machine.machineCheckIn,
+          check_out: machine.machineCheckOut,
+        },
+      })
+    : null;
+
+  return {
+    hasConflict,
+    conflictDetails,
+    differences,
+  };
 }
 
 /**
@@ -115,16 +389,13 @@ export const syncAttendanceToDatabaseWithClient =
         }
 
         /*
-         * A missing checkout is deliberately
-         * not written to attendance yet.
-         *
-         * The next synchronization can recover
-         * the completed attendance.
+         * When checkout is missing, only persist if completed working hours exist.
+         * For a single punch with zero completed hours, skip persistence so that
+         * no fabricated hours are written and the day remains UNMARKED.
          */
         if (
-          record.processingStatus ===
-            "MISSING_CHECKOUT" ||
-          !record.checkOut
+          (record.processingStatus === "MISSING_CHECKOUT" || !record.checkOut) &&
+          record.totalHours <= 0
         ) {
           result.skipped++;
 
@@ -141,24 +412,47 @@ export const syncAttendanceToDatabaseWithClient =
             action: "SKIPPED",
 
             message:
-              "Checkout is missing.",
+              "Checkout is missing and no completed working hours exist.",
           });
 
           continue;
         }
 
         /*
-         * Check whether attendance already
-         * exists for this employee/date.
+         * Check whether attendance already exists for this employee/date.
+         * Uses FOR UPDATE row-level locking to serialize concurrent machine sync
+         * and administrator manual override operations.
          */
         const existing =
           await client.query(
             `
-            SELECT id
+            SELECT
+              id,
+              employee_id,
+              attendance_date,
+              check_in::text AS check_in,
+              check_out::text AS check_out,
+              total_hours,
+              overtime_hours,
+              status,
+              remarks,
+              fine_minutes,
+              is_manual_override,
+              override_user_id,
+              override_at,
+              override_reason,
+              machine_status,
+              machine_total_hours,
+              machine_overtime_hours,
+              machine_check_in::text AS machine_check_in,
+              machine_check_out::text AS machine_check_out,
+              has_machine_conflict,
+              conflict_details
             FROM attendance
             WHERE employee_id = $1
               AND attendance_date = $2
             LIMIT 1
+            FOR UPDATE
             `,
             [
               record.employeeId,
@@ -166,13 +460,164 @@ export const syncAttendanceToDatabaseWithClient =
             ],
           );
 
+        const hasValidShift =
+          record.requiredHours !== null &&
+          record.requiredHours !== undefined &&
+          record.requiredHours > 0;
+
         /*
-         * Existing attendance:
-         * update machine-generated values.
+         * Existing attendance row:
+         * Differentiate between active manual override and normal attendance.
          */
         if (
           existing.rows.length > 0
         ) {
+          const existingRow = existing.rows[0];
+
+          if (existingRow.is_manual_override) {
+            /*
+             * Active HR manual override:
+             * NEVER overwrite primary fields (status, remarks, overtime_hours,
+             * fine_minutes, check_in, check_out, total_hours).
+             * Update machine shadow columns only, detect conflicts, and preserve override.
+             */
+            const prevMachineHours =
+              existingRow.machine_total_hours !== null && existingRow.machine_total_hours !== undefined
+                ? Number(existingRow.machine_total_hours)
+                : 0;
+            const machineTotalHours = Math.max(record.totalHours, prevMachineHours);
+
+            let machineStatus: string;
+            let machineOvertimeHours: number;
+
+            if (hasValidShift) {
+              const machineCalc = calculateAttendanceFromHours(
+                machineTotalHours,
+                record.requiredHours!
+              );
+              machineStatus = machineCalc.status;
+              machineOvertimeHours = machineCalc.overtimeHours;
+            } else {
+              machineStatus =
+                existingRow.machine_status && existingRow.machine_status !== "UNMARKED"
+                  ? existingRow.machine_status
+                  : record.attendanceStatus;
+              machineOvertimeHours =
+                existingRow.machine_overtime_hours !== null && existingRow.machine_overtime_hours !== undefined
+                  ? Number(existingRow.machine_overtime_hours)
+                  : record.overtimeHours;
+            }
+
+            const incomingInMs = getTimestampMs(record.checkIn);
+            const prevMachineInMs = getTimestampMs(existingRow.machine_check_in);
+            let machineCheckIn: string | null = record.checkIn ?? existingRow.machine_check_in ?? null;
+            if (incomingInMs !== null && prevMachineInMs !== null) {
+              machineCheckIn = incomingInMs <= prevMachineInMs ? record.checkIn : existingRow.machine_check_in;
+            }
+
+            const incomingOutMs = getTimestampMs(record.checkOut);
+            const prevMachineOutMs = getTimestampMs(existingRow.machine_check_out);
+            let machineCheckOut: string | null = record.checkOut ?? existingRow.machine_check_out ?? null;
+            if (incomingOutMs !== null && prevMachineOutMs !== null) {
+              machineCheckOut = incomingOutMs >= prevMachineOutMs ? record.checkOut : existingRow.machine_check_out;
+            }
+
+            const conflictResult = detectMachineConflict(existingRow, {
+              machineStatus,
+              machineTotalHours,
+              machineOvertimeHours,
+              machineCheckIn,
+              machineCheckOut,
+            });
+
+            await client.query(
+              `
+              UPDATE attendance
+              SET
+                machine_check_in = $1,
+                machine_check_out = $2,
+                machine_total_hours = $3,
+                machine_overtime_hours = $4,
+                machine_status = $5,
+                has_machine_conflict = $6,
+                conflict_details = $7,
+                updated_at = NOW()
+              WHERE id = $8
+              `,
+              [
+                machineCheckIn,
+                machineCheckOut,
+                machineTotalHours,
+                machineOvertimeHours,
+                machineStatus,
+                conflictResult.hasConflict,
+                conflictResult.conflictDetails,
+                existingRow.id,
+              ],
+            );
+
+            result.updated++;
+
+            result.details.push({
+              employeeId: record.employeeId,
+              machineUserId: record.machineUserId,
+              workDate: record.workDate,
+              action: "UPDATED",
+              message: conflictResult.hasConflict
+                ? "Manual override preserved with machine conflict flagged."
+                : "Manual override preserved; machine values match.",
+            });
+
+            continue;
+          }
+
+          /*
+           * Normal attendance (no active manual override):
+           * update machine-generated values on both primary and shadow columns.
+           */
+          const existingHours = Number(existingRow.total_hours) || 0;
+          const finalTotalHours = Math.max(record.totalHours, existingHours);
+
+          let finalStatus: string;
+          let finalOvertimeHours: number;
+
+          if (hasValidShift) {
+            // Keep status and overtime consistent with the final stored hours
+            // whenever the required shift hours are reliably available.
+            const calculation = calculateAttendanceFromHours(
+              finalTotalHours,
+              record.requiredHours!
+            );
+            finalStatus = calculation.status;
+            finalOvertimeHours = calculation.overtimeHours;
+          } else {
+            // When shift requirements are unavailable, preserve reliable existing
+            // status and overtime rather than inventing a calculation.
+            finalStatus =
+              existingRow.status && existingRow.status !== "UNMARKED"
+                ? existingRow.status
+                : record.attendanceStatus;
+            finalOvertimeHours =
+              existingRow.overtime_hours !== null && existingRow.overtime_hours !== undefined
+                ? Number(existingRow.overtime_hours)
+                : record.overtimeHours;
+          }
+
+          // Never erase an existing valid checkout with NULL; accept later valid checkouts
+          const incomingInMs = getTimestampMs(record.checkIn);
+          const existingInMs = getTimestampMs(existingRow.check_in);
+          let finalCheckIn: string | null = record.checkIn ?? existingRow.check_in ?? null;
+          if (incomingInMs !== null && existingInMs !== null) {
+            finalCheckIn = incomingInMs <= existingInMs ? record.checkIn : existingRow.check_in;
+          }
+
+          const incomingOutMs = getTimestampMs(record.checkOut);
+          const existingOutMs = getTimestampMs(existingRow.check_out);
+          let finalCheckOut: string | null = record.checkOut ?? existingRow.check_out ?? null;
+          if (incomingOutMs !== null && existingOutMs !== null) {
+            finalCheckOut = incomingOutMs >= existingOutMs ? record.checkOut : existingRow.check_out;
+          }
+
           await client.query(
             `
             UPDATE attendance
@@ -181,16 +626,24 @@ export const syncAttendanceToDatabaseWithClient =
               check_out = $2,
               total_hours = $3,
               overtime_hours = $4,
-              status = $5
+              status = $5,
+              machine_check_in = $1,
+              machine_check_out = $2,
+              machine_total_hours = $3,
+              machine_overtime_hours = $4,
+              machine_status = $5,
+              has_machine_conflict = FALSE,
+              conflict_details = NULL,
+              updated_at = NOW()
             WHERE id = $6
             `,
             [
-              record.checkIn,
-              record.checkOut,
-              record.totalHours,
-              record.overtimeHours,
-              record.attendanceStatus,
-              existing.rows[0].id,
+              finalCheckIn,
+              finalCheckOut,
+              finalTotalHours,
+              finalOvertimeHours,
+              finalStatus,
+              existingRow.id,
             ],
           );
 
@@ -209,7 +662,9 @@ export const syncAttendanceToDatabaseWithClient =
             action: "UPDATED",
 
             message:
-              "Existing attendance updated.",
+              finalCheckOut === null
+                ? "Existing attendance updated with missing checkout."
+                : "Existing attendance updated.",
           });
 
           continue;
@@ -218,6 +673,15 @@ export const syncAttendanceToDatabaseWithClient =
         /*
          * No attendance exists:
          * insert completed attendance.
+         *
+         * Uses ON CONFLICT (employee_id, attendance_date) to guarantee
+         * atomic idempotency during concurrent synchronization without
+         * throwing unhandled 23505 unique-constraint violations.
+         *
+         * When conflict occurs against an active manual override:
+         * - Preserves primary fields (check_in, check_out, total_hours, overtime_hours, status).
+         * - Updates machine shadow columns.
+         * - Flags conflict if machine values diverge from manual values.
          */
         await client.query(
           `
@@ -229,7 +693,16 @@ export const syncAttendanceToDatabaseWithClient =
             check_out,
             total_hours,
             overtime_hours,
-            status
+            status,
+            is_manual_override,
+            machine_check_in,
+            machine_check_out,
+            machine_total_hours,
+            machine_overtime_hours,
+            machine_status,
+            has_machine_conflict,
+            conflict_details,
+            updated_at
           )
           VALUES
           (
@@ -239,8 +712,167 @@ export const syncAttendanceToDatabaseWithClient =
             $4,
             $5,
             $6,
-            $7
+            $7,
+            FALSE,
+            $3,
+            $4,
+            $5,
+            $6,
+            $7,
+            FALSE,
+            NULL,
+            NOW()
           )
+          ON CONFLICT (employee_id, attendance_date)
+          DO UPDATE SET
+            check_in = CASE
+              WHEN attendance.is_manual_override = TRUE THEN attendance.check_in
+              WHEN EXCLUDED.check_in IS NULL THEN attendance.check_in
+              WHEN attendance.check_in IS NULL THEN EXCLUDED.check_in
+              ELSE LEAST(attendance.check_in, EXCLUDED.check_in)
+            END,
+            check_out = CASE
+              WHEN attendance.is_manual_override = TRUE THEN attendance.check_out
+              WHEN EXCLUDED.check_out IS NULL THEN attendance.check_out
+              WHEN attendance.check_out IS NULL THEN EXCLUDED.check_out
+              ELSE GREATEST(attendance.check_out, EXCLUDED.check_out)
+            END,
+            total_hours = CASE
+              WHEN attendance.is_manual_override = TRUE THEN attendance.total_hours
+              ELSE GREATEST(attendance.total_hours, EXCLUDED.total_hours)
+            END,
+            overtime_hours = CASE
+              WHEN attendance.is_manual_override = TRUE THEN attendance.overtime_hours
+              WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0
+                THEN GREATEST(GREATEST(attendance.total_hours, EXCLUDED.total_hours) - ($8::numeric), 0)
+              ELSE COALESCE(attendance.overtime_hours, EXCLUDED.overtime_hours, 0)
+            END,
+            status = CASE
+              WHEN attendance.is_manual_override = TRUE THEN attendance.status
+              WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0 THEN
+                CASE
+                  WHEN GREATEST(attendance.total_hours, EXCLUDED.total_hours) >= ($8::numeric) THEN 'PRESENT'
+                  WHEN GREATEST(attendance.total_hours, EXCLUDED.total_hours) >= 4 THEN 'HALF_DAY'
+                  WHEN GREATEST(attendance.total_hours, EXCLUDED.total_hours) > 0 THEN 'ABSENT'
+                  ELSE 'UNMARKED'
+                END
+              ELSE
+                CASE
+                  WHEN attendance.status IS NOT NULL AND attendance.status != 'UNMARKED' THEN attendance.status
+                  ELSE EXCLUDED.status
+                END
+            END,
+            machine_check_in = CASE
+              WHEN EXCLUDED.machine_check_in IS NULL THEN attendance.machine_check_in
+              WHEN attendance.machine_check_in IS NULL THEN EXCLUDED.machine_check_in
+              ELSE LEAST(attendance.machine_check_in, EXCLUDED.machine_check_in)
+            END,
+            machine_check_out = CASE
+              WHEN EXCLUDED.machine_check_out IS NULL THEN attendance.machine_check_out
+              WHEN attendance.machine_check_out IS NULL THEN EXCLUDED.machine_check_out
+              ELSE GREATEST(attendance.machine_check_out, EXCLUDED.machine_check_out)
+            END,
+            machine_total_hours = GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours),
+            machine_overtime_hours = CASE
+              WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0
+                THEN GREATEST(GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) - ($8::numeric), 0)
+              ELSE COALESCE(attendance.machine_overtime_hours, EXCLUDED.machine_overtime_hours, 0)
+            END,
+            machine_status = CASE
+              WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0 THEN
+                CASE
+                  WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= ($8::numeric) THEN 'PRESENT'
+                  WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= 4 THEN 'HALF_DAY'
+                  WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) > 0 THEN 'ABSENT'
+                  ELSE 'UNMARKED'
+                END
+              ELSE
+                CASE
+                  WHEN attendance.machine_status IS NOT NULL AND attendance.machine_status != 'UNMARKED' THEN attendance.machine_status
+                  ELSE EXCLUDED.machine_status
+                END
+            END,
+            has_machine_conflict = CASE
+              WHEN attendance.is_manual_override = TRUE THEN
+                CASE
+                  WHEN attendance.status != (
+                    CASE
+                      WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0 THEN
+                        CASE
+                          WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= ($8::numeric) THEN 'PRESENT'
+                          WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= 4 THEN 'HALF_DAY'
+                          WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) > 0 THEN 'ABSENT'
+                          ELSE 'UNMARKED'
+                        END
+                      ELSE
+                        CASE
+                          WHEN attendance.machine_status IS NOT NULL AND attendance.machine_status != 'UNMARKED' THEN attendance.machine_status
+                          ELSE EXCLUDED.machine_status
+                        END
+                    END
+                  )
+                  OR ROUND(COALESCE(attendance.total_hours, 0)::numeric, 2) != ROUND(GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours)::numeric, 2)
+                  OR ROUND(COALESCE(attendance.overtime_hours, 0)::numeric, 2) != ROUND((
+                    CASE
+                      WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0
+                        THEN GREATEST(GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) - ($8::numeric), 0)
+                      ELSE COALESCE(attendance.machine_overtime_hours, EXCLUDED.machine_overtime_hours, 0)
+                    END
+                  )::numeric, 2)
+                  OR (
+                    EXCLUDED.machine_check_in IS NOT NULL
+                    AND attendance.check_in IS DISTINCT FROM LEAST(COALESCE(attendance.machine_check_in, EXCLUDED.machine_check_in), EXCLUDED.machine_check_in)
+                  )
+                  OR (
+                    EXCLUDED.machine_check_out IS NOT NULL
+                    AND attendance.check_out IS DISTINCT FROM GREATEST(COALESCE(attendance.machine_check_out, EXCLUDED.machine_check_out), EXCLUDED.machine_check_out)
+                  )
+                  THEN TRUE
+                  ELSE FALSE
+                END
+              ELSE FALSE
+            END,
+            conflict_details = CASE
+              WHEN attendance.is_manual_override = TRUE THEN
+                CASE
+                  WHEN attendance.status != (
+                    CASE
+                      WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0 THEN
+                        CASE
+                          WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= ($8::numeric) THEN 'PRESENT'
+                          WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= 4 THEN 'HALF_DAY'
+                          WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) > 0 THEN 'ABSENT'
+                          ELSE 'UNMARKED'
+                        END
+                      ELSE
+                        CASE
+                          WHEN attendance.machine_status IS NOT NULL AND attendance.machine_status != 'UNMARKED' THEN attendance.machine_status
+                          ELSE EXCLUDED.machine_status
+                        END
+                    END
+                  )
+                  OR ROUND(COALESCE(attendance.total_hours, 0)::numeric, 2) != ROUND(GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours)::numeric, 2)
+                  OR ROUND(COALESCE(attendance.overtime_hours, 0)::numeric, 2) != ROUND((
+                    CASE
+                      WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0
+                        THEN GREATEST(GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) - ($8::numeric), 0)
+                      ELSE COALESCE(attendance.machine_overtime_hours, EXCLUDED.machine_overtime_hours, 0)
+                    END
+                  )::numeric, 2)
+                  OR (
+                    EXCLUDED.machine_check_in IS NOT NULL
+                    AND attendance.check_in IS DISTINCT FROM LEAST(COALESCE(attendance.machine_check_in, EXCLUDED.machine_check_in), EXCLUDED.machine_check_in)
+                  )
+                  OR (
+                    EXCLUDED.machine_check_out IS NOT NULL
+                    AND attendance.check_out IS DISTINCT FROM GREATEST(COALESCE(attendance.machine_check_out, EXCLUDED.machine_check_out), EXCLUDED.machine_check_out)
+                  )
+                  THEN 'Conflict detected: machine calculation differs from active manual override'
+                  ELSE NULL
+                END
+              ELSE NULL
+            END,
+            updated_at = NOW()
           `,
           [
             record.employeeId,
@@ -250,6 +882,7 @@ export const syncAttendanceToDatabaseWithClient =
             record.totalHours,
             record.overtimeHours,
             record.attendanceStatus,
+            hasValidShift ? record.requiredHours : null,
           ],
         );
 
@@ -268,10 +901,15 @@ export const syncAttendanceToDatabaseWithClient =
           action: "INSERTED",
 
           message:
-            "Attendance inserted successfully.",
+            record.processingStatus === "MISSING_CHECKOUT" || !record.checkOut
+              ? "Attendance inserted with missing checkout."
+              : "Attendance inserted successfully.",
         });
-      } catch (error) {
+      } catch (error: any) {
         result.errors++;
+
+        const pgCode =
+          error && typeof error.code === "string" ? error.code : undefined;
 
         result.details.push({
           employeeId:
@@ -289,6 +927,8 @@ export const syncAttendanceToDatabaseWithClient =
             error instanceof Error
               ? error.message
               : "Unknown database error.",
+
+          ...(pgCode ? { code: pgCode } : {}),
         });
 
         /*
@@ -308,13 +948,15 @@ export const syncAttendanceToDatabaseWithClient =
   };
 
 /**
- * Backward-compatible wrapper.
+ * Standalone synchronization wrapper with dedicated transaction management.
  *
- * Existing mock tests can continue using:
- *
- * syncAttendanceToDatabase(...)
- *
- * without needing a transaction client.
+ * Provides transactional boundary and row-locking protection for direct callers:
+ * 1. Acquires a dedicated PostgreSQL connection from the pool.
+ * 2. Starts an explicit transaction (BEGIN).
+ * 3. Invokes syncAttendanceToDatabaseWithClient().
+ * 4. Commits on successful processing (COMMIT).
+ * 5. Rolls back on error (ROLLBACK) and preserves original error.
+ * 6. Always releases client in finally.
  */
 export const syncAttendanceToDatabase =
   async (
@@ -324,10 +966,31 @@ export const syncAttendanceToDatabase =
       await pool.connect();
 
     try {
-      return await syncAttendanceToDatabaseWithClient(
-        client,
-        processedRecords,
-      );
+      await client.query("BEGIN");
+
+      const result =
+        await syncAttendanceToDatabaseWithClient(
+          client,
+          processedRecords,
+        );
+
+      if (result.errors > 0) {
+        const firstErrorMessage =
+          result.details.find((d) => d.action === "ERROR")?.message ||
+          `Attendance synchronization failed with ${result.errors} error(s).`;
+        throw new Error(firstErrorMessage);
+      }
+
+      await client.query("COMMIT");
+
+      return result;
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // Rollback error suppressed to preserve original processing error
+      }
+      throw error;
     } finally {
       client.release();
     }

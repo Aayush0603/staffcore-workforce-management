@@ -178,84 +178,11 @@ export async function syncSqlServerAttendance(
   }
 
   /*
-   * Read the persisted SQL Server cursor.
-   */
-  const persistedCursor =
-    await getAttendanceMachineSqlServerCursor(
-      config.deviceSerial,
-    );
-
-  const readerCursor:
-    SqlServerCursor | undefined =
-    persistedCursor
-      ? {
-          lastLogDateTime:
-            persistedCursor.lastLogDateTime,
-
-          lastEmployeeCode:
-            persistedCursor.lastEmployeeCode,
-        }
-      : undefined;
-
-  /*
-   * SQL Server remains read-only.
-   */
-  const punches =
-    await readSqlServerPunches(
-      {
-        connectionString:
-          config.connectionString,
-      },
-      readerCursor,
-    );
-
-  if (
-    punches.length === 0
-  ) {
-    return {
-      deviceSerial:
-        config.deviceSerial,
-
-      previousCursor:
-        readerCursor ?? null,
-
-      punchesRead: 0,
-
-      punchesStored: 0,
-
-      attendanceProcessed: 0,
-
-      attendanceInserted: 0,
-
-      attendanceUpdated: 0,
-
-      attendanceSkipped: 0,
-
-      attendanceErrors: 0,
-
-      newCursor:
-        readerCursor ?? null,
-
-      status:
-        "NO_NEW_PUNCHES",
-
-      message:
-        "No new SQL Server attendance punches found.",
-    };
-  }
-
-  /*
-   * Convert SQL Server punches to the
-   * existing attendance processor format.
-   */
-  const transactions =
-    convertSqlServerPunchesToMachineTransactions(
-      punches,
-      config.deviceSerial,
-    );
-
-  /*
-   * Start PostgreSQL transaction.
+   * Acquire a PostgreSQL connection first.
+   *
+   * The transaction-level advisory lock ensures
+   * that only one SQL Server attendance sync for
+   * this device can run at a time.
    */
   const client =
     await pool.connect();
@@ -264,6 +191,106 @@ export async function syncSqlServerAttendance(
     await client.query(
       "BEGIN",
     );
+
+    /*
+     * Serialize synchronization per device.
+     *
+     * The lock automatically releases when this
+     * PostgreSQL transaction commits or rolls back.
+     */
+    await client.query(
+      `
+      SELECT pg_advisory_xact_lock(
+        hashtextextended($1, 0)
+      )
+      `,
+      [
+        config.deviceSerial,
+      ],
+    );
+
+    /*
+     * Read the persisted SQL Server cursor only
+     * after acquiring the synchronization lock.
+     */
+const persistedCursor =
+  await getAttendanceMachineSqlServerCursor(
+    config.deviceSerial,
+    client,
+  );
+
+    const readerCursor:
+      SqlServerCursor | undefined =
+      persistedCursor
+        ? {
+            lastLogDateTime:
+              persistedCursor.lastLogDateTime,
+
+            lastEmployeeCode:
+              persistedCursor.lastEmployeeCode,
+          }
+        : undefined;
+
+    /*
+     * SQL Server remains read-only.
+     */
+    const punches =
+      await readSqlServerPunches(
+        {
+          connectionString:
+            config.connectionString,
+        },
+        readerCursor,
+      );
+
+    if (
+      punches.length === 0
+    ) {
+      await client.query(
+        "COMMIT",
+      );
+
+      return {
+        deviceSerial:
+          config.deviceSerial,
+
+        previousCursor:
+          readerCursor ?? null,
+
+        punchesRead: 0,
+
+        punchesStored: 0,
+
+        attendanceProcessed: 0,
+
+        attendanceInserted: 0,
+
+        attendanceUpdated: 0,
+
+        attendanceSkipped: 0,
+
+        attendanceErrors: 0,
+
+        newCursor:
+          readerCursor ?? null,
+
+        status:
+          "NO_NEW_PUNCHES",
+
+        message:
+          "No new SQL Server attendance punches found.",
+      };
+    }
+
+    /*
+     * Convert SQL Server punches to the
+     * existing attendance processor format.
+     */
+    const transactions =
+      convertSqlServerPunchesToMachineTransactions(
+        punches,
+        config.deviceSerial,
+      );
 
     /*
      * Store raw SQL Server punches.

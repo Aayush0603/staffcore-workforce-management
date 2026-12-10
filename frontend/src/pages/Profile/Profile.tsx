@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import {
+  Alert,
   Avatar,
   Box,
   Button,
-  Card,
-  CardContent,
   CircularProgress,
   Divider,
   Grid,
@@ -16,701 +15,283 @@ import PersonOutlineOutlinedIcon from "@mui/icons-material/PersonOutlineOutlined
 import AdminPanelSettingsOutlinedIcon from "@mui/icons-material/AdminPanelSettingsOutlined";
 import SecurityOutlinedIcon from "@mui/icons-material/SecurityOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
-import CheckCircleIcon from "@mui/icons-material/CheckCircle";
+import EmailOutlinedIcon from "@mui/icons-material/EmailOutlined";
+import PhoneOutlinedIcon from "@mui/icons-material/PhoneOutlined";
+import BadgeOutlinedIcon from "@mui/icons-material/BadgeOutlined";
+import RefreshIcon from "@mui/icons-material/Refresh";
 
 import AdminLayout from "../../layouts/AdminLayout/AdminLayout";
-
-import { getCurrentUser } from "../../services/authService";
-
-import type { AuthUser } from "../../services/authService";
-
+import { PageHeader } from "../../components/common/PageHeader";
+import { SectionCard } from "../../components/common/SectionCard";
+import { StatusChip } from "../../components/common/StatusChip";
 import ChangePasswordDialog from "../../components/ChangePasswordDialog/ChangePasswordDialog";
+import { useAuth } from "../../context/AuthContext";
+
+const getRoleLabel = (role?: string | null): string => {
+  if (!role) return "Staff";
+
+  switch (role.toUpperCase()) {
+    case "ADMIN":
+      return "Administrator";
+    default:
+      return role
+        .toLowerCase()
+        .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  }
+};
+
+const getInitials = (name: string): string => {
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || "")
+    .join("");
+  return initials || "U";
+};
 
 const Profile = () => {
-  const [user, setUser] =
-    useState<AuthUser | null>(null);
-
-  const [loading, setLoading] =
-    useState(true);
-
-  const [error, setError] =
-    useState("");
-
-  const [
-    changePasswordOpen,
-    setChangePasswordOpen,
-  ] = useState(false);
-
-  /*
-   * ---------------------------------------------------------
-   * FETCH CURRENT USER
-   * ---------------------------------------------------------
-   */
-
-  useEffect(() => {
-    const fetchUser = async () => {
-      try {
-        const response =
-          await getCurrentUser();
-
-        setUser(response.data);
-      } catch (error) {
-        console.error(
-          "Failed to load profile:",
-          error
-        );
-
-        setError(
-          "Failed to load profile information."
-        );
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchUser();
-  }, []);
-
-  /*
-   * ---------------------------------------------------------
-   * ROLE DISPLAY
-   * ---------------------------------------------------------
-   */
-
-  const getRoleLabel = (
-    role?: string | null
-  ) => {
-    if (!role) {
-      return "Administrator";
-    }
-
-    switch (
-      role.toUpperCase()
-    ) {
-      case "ADMIN":
-        return "Administrator";
-
-      case "HR":
-        return "HR";
-
-      case "MANAGER":
-        return "Manager";
-
-      case "SUPERVISOR":
-        return "Supervisor";
-
-      case "EMPLOYEE":
-        return "Employee";
-
-      default:
-        return role
-          .toLowerCase()
-          .replace(
-            /\b\w/g,
-            (letter) =>
-              letter.toUpperCase()
-          );
-    }
-  };
-
-  /*
-   * ---------------------------------------------------------
-   * DISPLAY VALUE
-   * ---------------------------------------------------------
-   */
-
-  const displayValue = (
-    value: string | null | undefined
-  ) => {
-    return value || "—";
-  };
-
-  /*
-   * ---------------------------------------------------------
-   * AVATAR
-   * ---------------------------------------------------------
-   */
-
-  const avatarLetter =
-    user?.username
-      ?.charAt(0)
-      .toUpperCase() || "A";
-
-  /*
-   * ---------------------------------------------------------
-   * LOADING
-   * ---------------------------------------------------------
-   */
+  const { user, loading, refreshUser } = useAuth();
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   if (loading) {
     return (
       <AdminLayout>
+        <PageHeader
+          title="My Profile"
+          subtitle="View your StaffCore account details and manage your password"
+        />
         <Box
           sx={{
-            minHeight: 400,
+            minHeight: 320,
             display: "flex",
+            flexDirection: "column",
             alignItems: "center",
             justifyContent: "center",
+            gap: 1.5,
           }}
         >
-          <CircularProgress
-            sx={{
-              color: "#0F766E",
-            }}
-          />
+          <CircularProgress size={32} color="primary" />
+          <Typography variant="body2" color="text.secondary">
+            Loading profile...
+          </Typography>
         </Box>
       </AdminLayout>
     );
   }
 
-  /*
-   * ---------------------------------------------------------
-   * PAGE
-   * ---------------------------------------------------------
-   */
+  if (!user) {
+    return (
+      <AdminLayout>
+        <PageHeader
+          title="My Profile"
+          subtitle="View your StaffCore account details and manage your password"
+        />
+        <Alert
+          severity="error"
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              startIcon={<RefreshIcon fontSize="small" />}
+              onClick={() => void refreshUser()}
+            >
+              Retry
+            </Button>
+          }
+        >
+          Failed to load profile information. Please refresh or sign in again.
+        </Alert>
+      </AdminLayout>
+    );
+  }
+
+  const displayName = user.full_name?.trim() || user.username;
+  const roleLabel = getRoleLabel(user.role);
+  const avatarInitials = getInitials(displayName);
 
   return (
     <AdminLayout>
-      <Box
-        sx={{
-          width: "100%",
-          maxWidth: 1100,
-          mx: "auto",
-          pb: 4,
-        }}
-      >
-        {/* =================================================
-            PAGE HEADER
-        ================================================= */}
+      <PageHeader
+        title="My Profile"
+        subtitle="View your StaffCore account details and manage your password"
+      />
 
-        <Box
-          sx={{
-            mb: 3,
-          }}
-        >
-          <Typography
-            variant="h5"
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 3, maxWidth: 960 }}>
+        {/* Profile Header */}
+        <SectionCard>
+          <Box
             sx={{
-              fontWeight: 700,
-              color: "#111827",
-            }}
-          >
-            My Profile
-          </Typography>
-
-          <Typography
-            variant="body2"
-            sx={{
-              color: "#6B7280",
-              mt: 0.5,
-            }}
-          >
-            Manage your account information
-            and security settings.
-          </Typography>
-        </Box>
-
-        {/* =================================================
-            ERROR MESSAGE
-        ================================================= */}
-
-        {error && (
-          <Card
-            elevation={0}
-            sx={{
-              mb: 3,
-              borderRadius: 3,
-              border:
-                "1px solid #FECACA",
-              backgroundColor:
-                "#FEF2F2",
-            }}
-          >
-            <CardContent>
-              <Typography
-                variant="body2"
-                sx={{
-                  color: "#B91C1C",
-                }}
-              >
-                {error}
-              </Typography>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* =================================================
-            PROFILE HEADER
-        ================================================= */}
-
-        <Card
-          elevation={0}
-          sx={{
-            borderRadius: 3,
-            backgroundColor:
-              "rgba(255,255,255,0.7)",
-            backdropFilter:
-              "blur(12px)",
-            border:
-              "1px solid rgba(255,255,255,0.8)",
-            boxShadow:
-              "0 4px 24px rgba(0,0,0,0.05)",
-            mb: 3,
-          }}
-        >
-          <CardContent
-            sx={{
-              p: {
-                xs: 2.5,
-                sm: 4,
-              },
+              display: "flex",
+              flexDirection: { xs: "column", sm: "row" },
+              alignItems: { xs: "flex-start", sm: "center" },
+              justifyContent: "space-between",
+              gap: 2,
             }}
           >
             <Box
               sx={{
                 display: "flex",
-                alignItems: "center",
-                gap: 2.5,
+                flexDirection: { xs: "column", sm: "row" },
+                alignItems: { xs: "flex-start", sm: "center" },
+                gap: 2,
               }}
             >
-              {/* Avatar */}
-
               <Avatar
                 sx={{
-                  width: 84,
-                  height: 84,
-                  bgcolor: "#0F766E",
-                  fontSize: "2rem",
+                  width: 60,
+                  height: 60,
+                  bgcolor: "#087F75",
+                  color: "#FFFFFF",
+                  fontSize: "1.25rem",
                   fontWeight: 700,
-                  boxShadow:
-                    "0 4px 12px rgba(15,118,110,0.2)",
                 }}
               >
-                {avatarLetter}
+                {avatarInitials}
               </Avatar>
 
-              {/* User information */}
-
               <Box>
-                <Typography
-                  variant="h5"
-                  sx={{
-                    fontWeight: 700,
-                    color: "#111827",
-                    mb: 0.5,
-                  }}
-                >
-                  {displayValue(
-                    user?.username
-                  )}
+                <Typography variant="h6" sx={{ fontWeight: 700, color: "primary.main" }}>
+                  {displayName}
                 </Typography>
-
-                <Typography
-                  variant="body1"
-                  sx={{
-                    color: "#6B7280",
-                    mb: 1,
-                  }}
-                >
-                  {getRoleLabel(
-                    user?.role
-                  )}
-                </Typography>
-
-                {/* Active badge */}
-
-                <Box
-                  sx={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 0.6,
-                    px: 1.2,
-                    py: 0.5,
-                    borderRadius: 10,
-                    backgroundColor:
-                      "#DCFCE7",
-                  }}
-                >
-                  <CheckCircleIcon
-                    sx={{
-                      fontSize: 16,
-                      color: "#15803D",
-                    }}
-                  />
-
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      color: "#15803D",
-                      fontWeight: 700,
-                    }}
-                  >
-                    Active Account
+                {user.full_name && (
+                  <Typography variant="body2" color="text.secondary">
+                    @{user.username}
                   </Typography>
-                </Box>
+                )}
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.25 }}>
+                  {roleLabel}
+                </Typography>
               </Box>
             </Box>
-          </CardContent>
-        </Card>
 
-        {/* =================================================
-            ACCOUNT INFORMATION
-        ================================================= */}
-
-        <Card
-          elevation={0}
-          sx={{
-            borderRadius: 3,
-            backgroundColor:
-              "rgba(255,255,255,0.7)",
-            backdropFilter:
-              "blur(12px)",
-            border:
-              "1px solid rgba(255,255,255,0.8)",
-            boxShadow:
-              "0 4px 24px rgba(0,0,0,0.05)",
-            mb: 3,
-          }}
-        >
-          <CardContent
-            sx={{
-              p: {
-                xs: 2.5,
-                sm: 3,
-              },
-            }}
-          >
-            {/* Section title */}
-
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                gap: 1,
-                mb: 1.5,
-              }}
-            >
-              <PersonOutlineOutlinedIcon
-                sx={{
-                  color: "#0F766E",
-                }}
-              />
-
-              <Typography
-                variant="h6"
-                sx={{
-                  fontWeight: 700,
-                  color: "#111827",
-                }}
-              >
-                Account Information
-              </Typography>
-            </Box>
-
-            <Typography
-              variant="body2"
-              sx={{
-                color: "#6B7280",
-                mb: 2,
-              }}
-            >
-              Your StaffCore account
-              information.
-            </Typography>
-
-            <Divider
-              sx={{
-                mb: 2.5,
-              }}
+            <StatusChip
+              label={roleLabel}
+              tone={user.role === "ADMIN" ? "info" : "neutral"}
             />
+          </Box>
+        </SectionCard>
 
-            <Grid
-              container
-              spacing={2}
-            >
-              {/* Username */}
+        {/* Account Information */}
+        <SectionCard
+          title="Account Information"
+          subtitle="Verified details from your StaffCore account"
+        >
+          <Divider sx={{ mb: 2.5 }} />
 
-              <Grid
-                size={{
-                  xs: 12,
-                  sm: 6,
-                }}
-              >
-                <ProfileField
-                  icon={
-                    <PersonOutlineOutlinedIcon />
-                  }
-                  label="Username"
-                  value={displayValue(
-                    user?.username
-                  )}
-                />
-              </Grid>
-
-              {/* Role */}
-
-              <Grid
-                size={{
-                  xs: 12,
-                  sm: 6,
-                }}
-              >
-                <ProfileField
-                  icon={
-                    <AdminPanelSettingsOutlinedIcon />
-                  }
-                  label="Role"
-                  value={getRoleLabel(
-                    user?.role
-                  )}
-                />
-              </Grid>
-
-              {/* Account Status */}
-
-              <Grid
-                size={{
-                  xs: 12,
-                  sm: 6,
-                }}
-              >
-                <ProfileField
-                  icon={
-                    <CheckCircleIcon />
-                  }
-                  label="Account Status"
-                  value="Active"
-                />
-              </Grid>
-
-              {/* Account Type */}
-
-              <Grid
-                size={{
-                  xs: 12,
-                  sm: 6,
-                }}
-              >
-                <ProfileField
-                  icon={
-                    <AdminPanelSettingsOutlinedIcon />
-                  }
-                  label="Account Type"
-                  value={
-                    user?.role?.toUpperCase() ===
-                    "ADMIN"
-                      ? "System Administrator"
-                      : "Staff Account"
-                  }
-                />
-              </Grid>
+          <Grid container spacing={2.5}>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <ProfileField
+                icon={<BadgeOutlinedIcon fontSize="small" />}
+                label="Full Name"
+                value={user.full_name?.trim() || "—"}
+              />
             </Grid>
-          </CardContent>
-        </Card>
 
-        {/* =================================================
-            SECURITY
-        ================================================= */}
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <ProfileField
+                icon={<PersonOutlineOutlinedIcon fontSize="small" />}
+                label="Username"
+                value={user.username}
+              />
+            </Grid>
 
-        <Card
-          elevation={0}
-          sx={{
-            borderRadius: 3,
-            backgroundColor:
-              "rgba(255,255,255,0.7)",
-            backdropFilter:
-              "blur(12px)",
-            border:
-              "1px solid rgba(255,255,255,0.8)",
-            boxShadow:
-              "0 4px 24px rgba(0,0,0,0.05)",
-          }}
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <ProfileField
+                icon={<AdminPanelSettingsOutlinedIcon fontSize="small" />}
+                label="Role"
+                value={roleLabel}
+              />
+            </Grid>
+
+            {user.email && (
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <ProfileField
+                  icon={<EmailOutlinedIcon fontSize="small" />}
+                  label="Email"
+                  value={user.email}
+                />
+              </Grid>
+            )}
+
+            {user.phone && (
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <ProfileField
+                  icon={<PhoneOutlinedIcon fontSize="small" />}
+                  label="Phone"
+                  value={user.phone}
+                />
+              </Grid>
+            )}
+          </Grid>
+        </SectionCard>
+
+        {/* Security */}
+        <SectionCard
+          title="Security"
+          subtitle="Keep your account protected with a strong password"
         >
-          <CardContent
+          <Divider sx={{ mb: 2.5 }} />
+
+          <Box
             sx={{
-              p: {
-                xs: 2.5,
-                sm: 3,
-              },
+              display: "flex",
+              flexDirection: { xs: "column", sm: "row" },
+              alignItems: { xs: "flex-start", sm: "center" },
+              justifyContent: "space-between",
+              gap: 2,
+              p: 2,
+              borderRadius: 2,
+              border: "1px solid #E2E8F0",
+              backgroundColor: "#F8FAFC",
             }}
           >
-            {/* Section title */}
-
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                gap: 1,
-                mb: 1.5,
-              }}
-            >
-              <SecurityOutlinedIcon
-                sx={{
-                  color: "#0F766E",
-                }}
-              />
-
-              <Typography
-                variant="h6"
-                sx={{
-                  fontWeight: 700,
-                  color: "#111827",
-                }}
-              >
-                Security
-              </Typography>
-            </Box>
-
-            <Typography
-              variant="body2"
-              sx={{
-                color: "#6B7280",
-                mb: 2,
-              }}
-            >
-              Keep your account secure by
-              regularly updating your
-              password.
-            </Typography>
-
-            <Divider
-              sx={{
-                mb: 2.5,
-              }}
-            />
-
-            {/* Password */}
-
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: {
-                  xs: "flex-start",
-                  sm: "center",
-                },
-                justifyContent:
-                  "space-between",
-                gap: 2,
-                p: 2,
-                borderRadius: 2,
-                backgroundColor:
-                  "#F8FAFC",
-                flexDirection: {
-                  xs: "column",
-                  sm: "row",
-                },
-              }}
-            >
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
               <Box
                 sx={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 1.5,
+                  bgcolor: "#FFFFFF",
+                  border: "1px solid #E2E8F0",
                   display: "flex",
                   alignItems: "center",
-                  gap: 1.5,
+                  justifyContent: "center",
+                  color: "#123B50",
+                  flexShrink: 0,
                 }}
               >
-                <Box
-                  sx={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 2,
-                    backgroundColor:
-                      "#CCFBF1",
-                    display: "flex",
-                    alignItems:
-                      "center",
-                    justifyContent:
-                      "center",
-                  }}
-                >
-                  <LockOutlinedIcon
-                    sx={{
-                      color: "#0F766E",
-                    }}
-                  />
-                </Box>
-
-                <Box>
-                  <Typography
-                    variant="body2"
-                    sx={{
-                      fontWeight: 700,
-                      color: "#111827",
-                    }}
-                  >
-                    Password
-                  </Typography>
-
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      color: "#6B7280",
-                    }}
-                  >
-                    Your password is
-                    securely protected.
-                  </Typography>
-                </Box>
+                <SecurityOutlinedIcon fontSize="small" />
               </Box>
-
-              {/* Change Password */}
-
-              <Button
-                variant="outlined"
-                startIcon={
-                  <LockOutlinedIcon />
-                }
-                onClick={() =>
-                  setChangePasswordOpen(
-                    true
-                  )
-                }
-                sx={{
-                  borderColor:
-                    "#0F766E",
-                  color: "#0F766E",
-                  textTransform:
-                    "none",
-                  fontWeight: 600,
-                  borderRadius: 2,
-
-                  "&:hover": {
-                    borderColor:
-                      "#115E59",
-                    backgroundColor:
-                      "#F0FDFA",
-                  },
-                }}
-              >
-                Change Password
-              </Button>
+              <Box>
+                <Typography variant="body2" sx={{ fontWeight: 600, color: "text.primary" }}>
+                  Password
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Change your StaffCore account password
+                </Typography>
+              </Box>
             </Box>
-          </CardContent>
-        </Card>
+
+            <Button
+              variant="contained"
+              color="primary"
+              startIcon={<LockOutlinedIcon fontSize="small" />}
+              onClick={() => setChangePasswordOpen(true)}
+            >
+              Change Password
+            </Button>
+          </Box>
+        </SectionCard>
       </Box>
 
-      {/* =================================================
-          CHANGE PASSWORD DIALOG
-      ================================================= */}
-
       <ChangePasswordDialog
-        open={
-          changePasswordOpen
-        }
-        onClose={() =>
-          setChangePasswordOpen(
-            false
-          )
-        }
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
       />
     </AdminLayout>
   );
 };
-
-/*
- * ============================================================
- * PROFILE FIELD
- * ============================================================
- */
 
 interface ProfileFieldProps {
   icon: React.ReactNode;
@@ -718,60 +299,46 @@ interface ProfileFieldProps {
   value: string;
 }
 
-const ProfileField = ({
-  icon,
-  label,
-  value,
-}: ProfileFieldProps) => {
+const ProfileField = ({ icon, label, value }: ProfileFieldProps) => {
   return (
     <Box
       sx={{
-        display: "flex",
-        alignItems: "flex-start",
-        gap: 1.5,
-        p: 1.75,
+        p: 2,
         borderRadius: 2,
-        backgroundColor:
-          "#F8FAFC",
-        border:
-          "1px solid #F1F5F9",
+        border: "1px solid #E2E8F0",
+        backgroundColor: "#F8FAFC",
+        display: "flex",
+        alignItems: "center",
+        gap: 1.5,
       }}
     >
       <Box
         sx={{
-          color: "#6B7280",
+          width: 36,
+          height: 36,
+          borderRadius: 1.5,
+          bgcolor: "#FFFFFF",
+          border: "1px solid #E2E8F0",
           display: "flex",
           alignItems: "center",
-          pt: 0.2,
+          justifyContent: "center",
+          color: "#087F75",
+          flexShrink: 0,
         }}
       >
         {icon}
       </Box>
 
-      <Box
-        sx={{
-          minWidth: 0,
-        }}
-      >
-        <Typography
-          variant="caption"
-          sx={{
-            display: "block",
-            color: "#6B7280",
-            fontWeight: 500,
-            mb: 0.3,
-          }}
-        >
+      <Box sx={{ minWidth: 0 }}>
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
           {label}
         </Typography>
-
         <Typography
           variant="body2"
           sx={{
-            color: "#111827",
             fontWeight: 600,
-            wordBreak:
-              "break-word",
+            color: "text.primary",
+            wordBreak: "break-word",
           }}
         >
           {value}

@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import pool from "../config/db";
 import PDFDocument from "pdfkit";
+import { AuthRequest } from "../middleware/auth.middleware";
 
 const isCompletedPayrollMonth = (
   payrollMonth: number,
@@ -96,20 +97,36 @@ WHERE p.id = $1
     }
 
     const payroll = result.rows[0];
+    const authUser = (req as AuthRequest).user;
+
+    /*
+     * Authorization and Finalization Rules:
+     * - ADMIN only:
+     *   If payroll is already FINALIZED, it is immediately available without completed-month restriction.
+     *   If not yet FINALIZED, completed payroll month check applies.
+     */
+    if (!authUser || authUser.role !== "ADMIN") {
+      res.status(403).json({
+        success: false,
+        message: "Forbidden: Insufficient privileges",
+      });
+      return;
+    }
 
     if (
-  !isCompletedPayrollMonth(
-    Number(payroll.payroll_month),
-    Number(payroll.payroll_year)
-  )
-) {
-  res.status(400).json({
-    success: false,
-    message:
-      "Salary slip can only be downloaded after the selected month has ended.",
-  });
-  return;
-}
+      payroll.status !== "FINALIZED" &&
+      !isCompletedPayrollMonth(
+        Number(payroll.payroll_month),
+        Number(payroll.payroll_year)
+      )
+    ) {
+      res.status(400).json({
+        success: false,
+        message:
+          "Salary slip can only be downloaded after the selected month has ended.",
+      });
+      return;
+    }
 
     const organizationResult =
   await pool.query(`
@@ -446,68 +463,72 @@ drawLabelValue(
   y
 );
 
-drawLabelValue(
-  "PAN Number:",
-  payroll.pan_number || "-",
-  315,
-  y,
-  90,
-  140
-);
+const isAdminUser = authUser && authUser.role === "ADMIN";
 
-y += 17;
+if (isAdminUser) {
+  drawLabelValue(
+    "PAN Number:",
+    payroll.pan_number || "-",
+    315,
+    y,
+    90,
+    140
+  );
 
-drawLabelValue(
-  "UAN Number:",
-  payroll.uan_number || "-",
-  50,
-  y
-);
+  y += 17;
 
-drawLabelValue(
-  "PF Number:",
-  payroll.pf_number || "-",
-  315,
-  y,
-  90,
-  140
-);
+  drawLabelValue(
+    "UAN Number:",
+    payroll.uan_number || "-",
+    50,
+    y
+  );
 
-y += 17;
+  drawLabelValue(
+    "PF Number:",
+    payroll.pf_number || "-",
+    315,
+    y,
+    90,
+    140
+  );
 
-drawLabelValue(
-  "Bank Name:",
-  payroll.bank_name || "-",
-  50,
-  y
-);
+  y += 17;
 
-drawLabelValue(
-  "Account Number:",
-  payroll.account_number || "-",
-  315,
-  y,
-  90,
-  140
-);
+  drawLabelValue(
+    "Bank Name:",
+    payroll.bank_name || "-",
+    50,
+    y
+  );
 
-y += 17;
+  drawLabelValue(
+    "Account Number:",
+    payroll.account_number || "-",
+    315,
+    y,
+    90,
+    140
+  );
 
-drawLabelValue(
-  "IFSC Code:",
-  payroll.ifsc_code || "-",
-  50,
-  y
-);
+  y += 17;
 
-drawLabelValue(
-  "Account Holder:",
-  payroll.account_holder_name || "-",
-  315,
-  y,
-  90,
-  140
-);
+  drawLabelValue(
+    "IFSC Code:",
+    payroll.ifsc_code || "-",
+    50,
+    y
+  );
+
+  drawLabelValue(
+    "Account Holder:",
+    payroll.account_holder_name || "-",
+    315,
+    y,
+    90,
+    140
+  );
+}
 
 y += 14;
 
@@ -984,6 +1005,22 @@ export const getSalarySlips = async (
   res: Response
 ): Promise<void> => {
   try {
+    const authUser = (req as AuthRequest).user;
+    if (!authUser) {
+      res.status(401).json({
+        success: false,
+        message: "Unauthorized",
+      });
+      return;
+    }
+
+    if (authUser.role !== "ADMIN") {
+      res.status(403).json({
+        success: false,
+        message: "Forbidden: Insufficient privileges",
+      });
+      return;
+    }
 
     const currentDateParts =
   new Intl.DateTimeFormat("en-US", {
@@ -1011,6 +1048,7 @@ const currentMonth = Number(
 
         p.payroll_month,
         p.payroll_year,
+        p.status,
 
         p.gross_salary,
 
@@ -1069,6 +1107,7 @@ const currentMonth = Number(
           p.payroll_year = $1
           AND p.payroll_month < $2
         )
+        OR p.status = 'FINALIZED'
 
       ORDER BY
         p.payroll_year DESC,

@@ -22,18 +22,28 @@ import {
   TableContainer,
   Pagination,
   Chip,
+  Tooltip,
+  Snackbar,
+  Alert,
 } from "@mui/material";
 
 import EditIcon from "@mui/icons-material/Edit";
 import SearchIcon from "@mui/icons-material/Search";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
+import SettingsBackupRestoreIcon from "@mui/icons-material/SettingsBackupRestore";
+import RefreshIcon from "@mui/icons-material/Refresh";
 
 import AdminLayout from "../../layouts/AdminLayout/AdminLayout";
+import { PageHeader } from "../../components/common/PageHeader";
+import { SectionCard } from "../../components/common/SectionCard";
+import { StatusChip, type StatusTone } from "../../components/common/StatusChip";
+import { useAuth } from "../../context/AuthContext";
 
 import {
   getAttendance,
   updateAttendance,
   syncAttendanceMachine,
+  clearAttendanceOverride,
 } from "../../services/attendanceService";
 
 interface AttendanceRecord {
@@ -49,6 +59,18 @@ interface AttendanceRecord {
   employee_code: string;
   full_name: string;
   department_name: string;
+  // Admin-only diagnostic and shadow fields:
+  is_manual_override?: boolean;
+  override_user_id?: number | null;
+  override_at?: string | null;
+  override_reason?: string | null;
+  has_machine_conflict?: boolean;
+  conflict_details?: string | null;
+  machine_status?: string | null;
+  machine_total_hours?: number | string | null;
+  machine_overtime_hours?: number | string | null;
+  machine_check_in?: string | null;
+  machine_check_out?: string | null;
 }
 
 interface MachineSyncResult {
@@ -78,6 +100,9 @@ interface MachineSyncResult {
 }
 
 const Attendance = () => {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "ADMIN";
+
   const [attendance, setAttendance] = useState<
     AttendanceRecord[]
   >([]);
@@ -89,6 +114,9 @@ const Attendance = () => {
 
   const [loading, setLoading] =
     useState(true);
+
+  const [fetchError, setFetchError] =
+    useState<string | null>(null);
 
   const [selectedDate, setSelectedDate] =
     useState("");
@@ -119,6 +147,9 @@ const Attendance = () => {
   const [editFineMinutes, setEditFineMinutes] =
     useState<number | string>(0);
 
+  const [editReason, setEditReason] =
+    useState("");
+
   /*
    * Attendance machine synchronization
    */
@@ -132,6 +163,38 @@ const Attendance = () => {
     useState<MachineSyncResult | null>(null);
 
   /*
+   * Clear Manual Override Dialog State (Admin only)
+   */
+  const [openClearDialog, setOpenClearDialog] =
+    useState(false);
+
+  const [clearTarget, setClearTarget] =
+    useState<AttendanceRecord | null>(null);
+
+  const [clearReason, setClearReason] =
+    useState("");
+
+  const [clearLoading, setClearLoading] =
+    useState(false);
+
+  const [clearError, setClearError] =
+    useState<string | null>(null);
+
+  /*
+   * Snackbar notification state
+   */
+  const [snackbar, setSnackbar] =
+    useState<{
+      open: boolean;
+      message: string;
+      severity: "success" | "error" | "info" | "warning";
+    }>({
+      open: false,
+      message: "",
+      severity: "success",
+    });
+
+  /*
    * Fetch attendance
    */
   useEffect(() => {
@@ -141,6 +204,7 @@ const Attendance = () => {
   const fetchAttendance = async () => {
     try {
       setLoading(true);
+      setFetchError(null);
 
       const data =
         await getAttendance();
@@ -155,6 +219,7 @@ const Attendance = () => {
         "Failed to fetch attendance:",
         error
       );
+      setFetchError("Failed to load attendance records. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -207,7 +272,7 @@ const Attendance = () => {
    */
   useEffect(() => {
     const normalizedSearch =
-      search.trim().toLowerCase();
+      isAdmin ? search.trim().toLowerCase() : "";
 
     const filtered =
       attendance.filter((item) => {
@@ -247,6 +312,7 @@ const Attendance = () => {
     search,
     selectedDate,
     attendance,
+    isAdmin,
   ]);
 
   /*
@@ -288,16 +354,137 @@ const Attendance = () => {
    * Format time
    */
   const formatTime = (
-    value: string | null
+    value: string | null | undefined
   ) => {
     if (!value) return "-";
 
-    return new Date(
-      value
-    ).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    if (typeof value === "string" && value.includes(" ")) {
+      const parts = value.split(" ");
+      if (parts[1]) {
+        const timeParts = parts[1].split(":");
+        if (timeParts.length >= 2) {
+          return `${timeParts[0]}:${timeParts[1]}`;
+        }
+      }
+    }
+
+    const dateObj = new Date(value);
+    if (!isNaN(dateObj.getTime())) {
+      return dateObj.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    }
+
+    return String(value);
+  };
+
+  /*
+   * Machine snapshot validation and availability check
+   */
+  const isSnapshotAvailable = (item: AttendanceRecord): boolean => {
+    if (!item.machine_check_in) return false;
+    if (
+      item.machine_total_hours === null ||
+      item.machine_total_hours === undefined ||
+      !Number.isFinite(Number(item.machine_total_hours)) ||
+      Number(item.machine_total_hours) <= 0
+    ) {
+      return false;
+    }
+    if (!item.machine_status) return false;
+    const validStatuses = ["PRESENT", "HALF_DAY", "ABSENT"];
+    return validStatuses.includes(item.machine_status);
+  };
+
+  const getSnapshotUnavailableReason = (item: AttendanceRecord): string => {
+    if (!item.machine_check_in) {
+      return "No biometric machine check-in punch exists for this record.";
+    }
+    if (
+      item.machine_total_hours === null ||
+      item.machine_total_hours === undefined ||
+      !Number.isFinite(Number(item.machine_total_hours))
+    ) {
+      return "Incomplete machine snapshot: total hours are missing or invalid.";
+    }
+    if (Number(item.machine_total_hours) <= 0) {
+      return "Machine total hours must be greater than zero.";
+    }
+    if (!item.machine_status) {
+      return "No machine attendance status recorded.";
+    }
+    const validStatuses = ["PRESENT", "HALF_DAY", "ABSENT"];
+    if (!validStatuses.includes(item.machine_status)) {
+      return `Invalid machine status '${item.machine_status}'.`;
+    }
+    return "Biometric machine snapshot is incomplete or unavailable.";
+  };
+
+  /*
+   * Clear Override Dialog Handlers
+   */
+  const handleOpenClearDialog = (record: AttendanceRecord) => {
+    setClearTarget(record);
+    setClearReason("");
+    setClearError(null);
+    setOpenClearDialog(true);
+  };
+
+  const handleCloseClearDialog = () => {
+    if (clearLoading) return;
+    setOpenClearDialog(false);
+    setClearTarget(null);
+    setClearReason("");
+    setClearError(null);
+  };
+
+  const handleConfirmClearOverride = async () => {
+    if (!clearTarget || !clearTarget.id) return;
+
+    const trimmedReason = clearReason.trim();
+    if (trimmedReason.length < 5 || trimmedReason.length > 500) {
+      setClearError("Clear reason is required and must be between 5 and 500 characters.");
+      return;
+    }
+
+    if (!isSnapshotAvailable(clearTarget)) {
+      setClearError(getSnapshotUnavailableReason(clearTarget));
+      return;
+    }
+
+    try {
+      setClearLoading(true);
+      setClearError(null);
+
+      await clearAttendanceOverride(clearTarget.id, trimmedReason);
+
+      setOpenClearDialog(false);
+      setClearTarget(null);
+      setClearReason("");
+
+      setSnackbar({
+        open: true,
+        message: "Manual attendance override cleared and machine calculation restored successfully.",
+        severity: "success",
+      });
+
+      await fetchAttendance();
+    } catch (error: unknown) {
+      console.error("Failed to clear attendance override:", error);
+      let backendMessage = "Failed to clear manual override. Please check the logs.";
+      if (
+        error &&
+        typeof error === "object" &&
+        "response" in error &&
+        (error as { response?: { data?: { message?: string } } }).response?.data?.message
+      ) {
+        backendMessage = (error as { response: { data: { message: string } } }).response.data.message;
+      }
+      setClearError(backendMessage);
+    } finally {
+      setClearLoading(false);
+    }
   };
 
   /*
@@ -314,52 +501,21 @@ const Attendance = () => {
   /*
    * Status color
    */
-  const getStatusColor = (
-    status: string
-  ) => {
+  const getStatusTone = (status: string): StatusTone => {
     switch (status) {
       case "PRESENT":
-        return {
-          color: "#047857",
-          backgroundColor: "#ecfdf5",
-        };
-
+        return "success";
       case "ABSENT":
-        return {
-          color: "#b91c1c",
-          backgroundColor: "#fef2f2",
-        };
-
-      case "HALF_DAY":
-        return {
-          color: "#b45309",
-          backgroundColor: "#fffbeb",
-        };
-
-      case "PAID_LEAVE":
-        return {
-          color: "#1d4ed8",
-          backgroundColor: "#eff6ff",
-        };
-
-      case "FUTURE":
-        return {
-          color: "#6b7280",
-          backgroundColor: "#f9fafb",
-        };
-
       case "MISSING_CHECKOUT":
-        return {
-          color: "#b91c1c",
-          backgroundColor: "#fef2f2",
-        };
-
+        return "error";
+      case "HALF_DAY":
+        return "warning";
+      case "PAID_LEAVE":
+        return "info";
+      case "FUTURE":
       case "UNMARKED":
       default:
-        return {
-          color: "#6b7280",
-          backgroundColor: "#f3f4f6",
-        };
+        return "neutral";
     }
   };
 
@@ -426,24 +582,35 @@ const Attendance = () => {
 
   return (
     <AdminLayout>
-      <Box
-        sx={{
-          mt: 2,
-          pb: 4,
-        }}
-      >
+      <Box sx={{ pb: 4 }}>
+        <PageHeader
+          title="Attendance Log"
+          subtitle={
+            isAdmin
+              ? "Monitor daily attendance, machine sync, and manual overrides"
+              : "View your attendance records and work hours"
+          }
+          actions={
+            isAdmin ? (
+              <Button
+                variant="contained"
+                color="secondary"
+                onClick={handleMachineSync}
+                disabled={syncingMachine}
+                startIcon={
+                  syncingMachine ? (
+                    <CircularProgress size={18} color="inherit" />
+                  ) : null
+                }
+              >
+                {syncingMachine ? "Syncing..." : "Sync Machine"}
+              </Button>
+            ) : undefined
+          }
+        />
+
         {/* Filters */}
-        <Paper
-          sx={{
-            p: 2,
-            mb: 3,
-            borderRadius: 2,
-            boxShadow:
-              "0 2px 4px rgba(0,0,0,0.02)",
-            border:
-              "1px solid #f0f0f0",
-          }}
-        >
+        <SectionCard sx={{ mb: 3 }}>
           <Box
             sx={{
               display: "flex",
@@ -452,40 +619,42 @@ const Attendance = () => {
               alignItems: "center",
             }}
           >
-            <TextField
-              placeholder="Search Employee..."
-              value={search}
-              onChange={(e) =>
-                setSearch(
-                  e.target.value
-                )
-              }
-              size="small"
-              sx={{
-                minWidth: 280,
-                backgroundColor:
-                  "#fafafa",
-                "& .MuiOutlinedInput-root":
-                  {
-                    borderRadius: 2,
+            {isAdmin && (
+              <TextField
+                placeholder="Search Employee..."
+                value={search}
+                onChange={(e) =>
+                  setSearch(
+                    e.target.value
+                  )
+                }
+                size="small"
+                sx={{
+                  minWidth: 280,
+                  backgroundColor:
+                    "#fafafa",
+                  "& .MuiOutlinedInput-root":
+                    {
+                      borderRadius: 2,
+                    },
+                }}
+                slotProps={{
+                  input: {
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <SearchIcon
+                          fontSize="small"
+                          sx={{
+                            color:
+                              "#999",
+                          }}
+                        />
+                      </InputAdornment>
+                    ),
                   },
-              }}
-              slotProps={{
-                input: {
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <SearchIcon
-                        fontSize="small"
-                        sx={{
-                          color:
-                            "#999",
-                        }}
-                      />
-                    </InputAdornment>
-                  ),
-                },
-              }}
-            />
+                }}
+              />
+            )}
 
             <Box
               sx={{
@@ -548,39 +717,7 @@ const Attendance = () => {
               />
             </Box>
 
-            {/* Machine Sync */}
-            <Button
-              variant="contained"
-              onClick={
-                handleMachineSync
-              }
-              disabled={
-                syncingMachine
-              }
-              startIcon={
-                syncingMachine ? (
-                  <CircularProgress
-                    size={18}
-                    color="inherit"
-                  />
-                ) : null
-              }
-              sx={{
-                textTransform:
-                  "none",
-                fontWeight: 700,
-                borderRadius: 2,
-                minHeight: 40,
-                px: 2.5,
-                ml: "auto",
-              }}
-            >
-              {syncingMachine
-                ? "Syncing..."
-                : "Sync Machine"}
-            </Button>
-
-            {(search ||
+            {((isAdmin && search) ||
               selectedDate) && (
               <Button
                 variant="text"
@@ -588,59 +725,55 @@ const Attendance = () => {
                   setSearch("");
                   setSelectedDate("");
                 }}
-                sx={{
-                  textTransform:
-                    "none",
-                  fontWeight: 600,
-                }}
               >
                 Clear Filters
               </Button>
             )}
           </Box>
-        </Paper>
+        </SectionCard>
 
         {/* Attendance Table */}
-        <Paper
-          sx={{
-            borderRadius: 2,
-            boxShadow:
-              "0 2px 4px rgba(0,0,0,0.02)",
-            border:
-              "1px solid #f0f0f0",
-            overflow: "hidden",
-          }}
-        >
+        <SectionCard noPadding>
           {loading ? (
             <Box
               sx={{
                 display: "flex",
-                justifyContent:
-                  "center",
-                py: 5,
+                justifyContent: "center",
+                py: 6,
               }}
             >
               <CircularProgress />
             </Box>
+          ) : fetchError ? (
+            <Box sx={{ p: 3 }}>
+              <Alert
+                severity="error"
+                action={
+                  <Button
+                    color="inherit"
+                    size="small"
+                    startIcon={<RefreshIcon fontSize="small" />}
+                    onClick={() => void fetchAttendance()}
+                  >
+                    Retry
+                  </Button>
+                }
+              >
+                {fetchError}
+              </Alert>
+            </Box>
           ) : (
             <>
-              <TableContainer>
+              <TableContainer sx={{ overflowX: "auto" }}>
                 <Table
                   sx={{
-                    minWidth: 1100,
+                    minWidth: isAdmin ? 1100 : 720,
                   }}
                 >
                   <TableHead>
-                    <TableRow
-                      sx={{
-                        backgroundColor:
-                          "#ffffff",
-                      }}
-                    >
+                    <TableRow>
                       {[
-                        "Employee Code",
-                        "Employee Name",
-                        "Department",
+                        ...(isAdmin ? ["Employee Code", "Employee Name", "Department"] : []),
                         "Date",
                         "Check In",
                         "Check Out",
@@ -649,28 +782,18 @@ const Attendance = () => {
                         "Fine",
                         "Status",
                         "Remarks",
-                        "",
+                        ...(isAdmin ? ["Machine Snapshot", "Actions"] : []),
                       ].map(
-                        (heading) => (
+                        (heading, index) => (
                           <TableCell
                             key={
-                              heading
+                              heading || `col-action-${index}`
                             }
                             sx={{
-                              fontWeight:
-                                700,
-                              color:
-                                "#333",
-                              borderBottom:
-                                "2px solid #f0f0f0",
-                              py: 2,
-                              whiteSpace:
-                                "nowrap",
+                              whiteSpace: "nowrap",
                             }}
                           >
-                            {
-                              heading
-                            }
+                            {heading}
                           </TableCell>
                         )
                       )}
@@ -683,11 +806,6 @@ const Attendance = () => {
                         item,
                         index
                       ) => {
-                        const statusStyle =
-                          getStatusColor(
-                            item.status
-                          );
-
                         const isMissingCheckout =
                           Boolean(
                             item.check_in &&
@@ -701,11 +819,9 @@ const Attendance = () => {
                             }
                             sx={{
                               backgroundColor:
-                                index %
-                                  2 ===
-                                0
-                                  ? "#f5f7f9"
-                                  : "#ffffff",
+                                index % 2 === 0
+                                  ? "#F8FAFC"
+                                  : "#FFFFFF",
                               "&:last-child td, &:last-child th":
                                 {
                                   border:
@@ -713,48 +829,52 @@ const Attendance = () => {
                                 },
                             }}
                           >
-                            <TableCell
-                              sx={{
-                                borderBottom:
-                                  "none",
-                                py: 1.5,
-                                color:
-                                  "#444",
-                              }}
-                            >
-                              {
-                                item.employee_code
-                              }
-                            </TableCell>
+                            {isAdmin && (
+                              <>
+                                <TableCell
+                                  sx={{
+                                    borderBottom:
+                                      "none",
+                                    py: 1.5,
+                                    color:
+                                      "#444",
+                                  }}
+                                >
+                                  {
+                                    item.employee_code
+                                  }
+                                </TableCell>
 
-                            <TableCell
-                              sx={{
-                                borderBottom:
-                                  "none",
-                                py: 1.5,
-                                color:
-                                  "#111",
-                                fontWeight:
-                                  500,
-                              }}
-                            >
-                              {
-                                item.full_name
-                              }
-                            </TableCell>
+                                <TableCell
+                                  sx={{
+                                    borderBottom:
+                                      "none",
+                                    py: 1.5,
+                                    color:
+                                      "#111",
+                                    fontWeight:
+                                      500,
+                                  }}
+                                >
+                                  {
+                                    item.full_name
+                                  }
+                                </TableCell>
 
-                            <TableCell
-                              sx={{
-                                borderBottom:
-                                  "none",
-                                py: 1.5,
-                                color:
-                                  "#555",
-                              }}
-                            >
-                              {item.department_name ||
-                                "-"}
-                            </TableCell>
+                                <TableCell
+                                  sx={{
+                                    borderBottom:
+                                      "none",
+                                    py: 1.5,
+                                    color:
+                                      "#555",
+                                  }}
+                                >
+                                  {item.department_name ||
+                                    "-"}
+                                </TableCell>
+                              </>
+                            )}
 
                             <TableCell
                               sx={{
@@ -947,22 +1067,65 @@ const Attendance = () => {
                                 py: 1.5,
                               }}
                             >
-                              <Chip
-                                label={getStatusLabel(
-                                  item.status
-                                )}
-                                size="small"
+                              <Box
                                 sx={{
-                                  fontWeight:
-                                    700,
-                                  color:
-                                    statusStyle.color,
-                                  backgroundColor:
-                                    statusStyle.backgroundColor,
-                                  borderRadius:
-                                    1.5,
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 0.5,
+                                  alignItems: "flex-start",
                                 }}
-                              />
+                              >
+                                <StatusChip
+                                  label={getStatusLabel(item.status)}
+                                  tone={getStatusTone(item.status)}
+                                />
+
+                                {isAdmin && item.is_manual_override && (
+                                  <Tooltip
+                                    title={
+                                      item.override_reason
+                                        ? `Manual override: "${item.override_reason}"`
+                                        : "Manual override active"
+                                    }
+                                  >
+                                    <Chip
+                                      label="Override"
+                                      size="small"
+                                      sx={{
+                                        fontWeight: 700,
+                                        fontSize: "0.68rem",
+                                        height: 18,
+                                        color: "#92400e",
+                                        backgroundColor: "#fef3c7",
+                                        borderRadius: 1,
+                                      }}
+                                    />
+                                  </Tooltip>
+                                )}
+
+                                {isAdmin && item.has_machine_conflict && (
+                                  <Tooltip
+                                    title={
+                                      item.conflict_details
+                                        ? `Machine Conflict: ${item.conflict_details}`
+                                        : "Machine conflict detected"
+                                    }
+                                  >
+                                    <Chip
+                                      label="Conflict"
+                                      size="small"
+                                      sx={{
+                                        fontWeight: 700,
+                                        fontSize: "0.68rem",
+                                        height: 18,
+                                        color: "#991b1b",
+                                        backgroundColor: "#fee2e2",
+                                        borderRadius: 1,
+                                      }}
+                                    />
+                                  </Tooltip>
+                                )}
+                              </Box>
                             </TableCell>
 
                             <TableCell
@@ -996,65 +1159,164 @@ const Attendance = () => {
                               </Typography>
                             </TableCell>
 
-                            <TableCell
-                              sx={{
-                                borderBottom:
-                                  "none",
-                                py: 1.5,
-                              }}
-                            >
-                              {item.status !==
-                                "FUTURE" &&
-                              item.id ? (
-                                <IconButton
-                                  size="small"
-                                  onClick={() => {
-                                    setSelectedAttendance(
-                                      item
-                                    );
+                            {isAdmin && (
+                              <TableCell
+                                sx={{
+                                  borderBottom:
+                                    "none",
+                                  py: 1.5,
+                                  whiteSpace:
+                                    "nowrap",
+                                }}
+                              >
+                                {item.status === "FUTURE" ? (
+                                  <Typography variant="body2" sx={{ color: "#777" }}>
+                                    –
+                                  </Typography>
+                                ) : item.machine_check_in || item.machine_status ? (
+                                  <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
+                                    <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+                                      {item.machine_status && (
+                                        <StatusChip
+                                          label={getStatusLabel(item.machine_status)}
+                                          tone={getStatusTone(item.machine_status)}
+                                        />
+                                      )}
 
-                                    setEditStatus(
-                                      item.status ||
-                                        ""
-                                    );
+                                      {isSnapshotAvailable(item) ? (
+                                        <Tooltip title="Complete biometric snapshot available for restoration">
+                                          <Chip
+                                            label="Snapshot Ready"
+                                            size="small"
+                                            variant="outlined"
+                                            color="success"
+                                            sx={{ fontSize: "0.68rem", height: 18 }}
+                                          />
+                                        </Tooltip>
+                                      ) : (
+                                        <Tooltip title={getSnapshotUnavailableReason(item)}>
+                                          <Chip
+                                            label="Snapshot Incomplete"
+                                            size="small"
+                                            variant="outlined"
+                                            color="default"
+                                            sx={{ fontSize: "0.68rem", height: 18, color: "#888" }}
+                                          />
+                                        </Tooltip>
+                                      )}
+                                    </Box>
 
-                                    setEditRemarks(
-                                      item.remarks ||
-                                        ""
-                                    );
+                                    <Typography variant="caption" sx={{ color: "#444" }}>
+                                      In: {formatTime(item.machine_check_in)} | Out: {formatTime(item.machine_check_out)}
+                                    </Typography>
 
-                                    setEditOvertime(
-                                      Number(
-                                        item.overtime_hours ||
-                                          0
-                                      )
-                                    );
+                                    <Typography variant="caption" sx={{ color: "#666" }}>
+                                      Worked: {formatHours(item.machine_total_hours)}
+                                      {Number(item.machine_overtime_hours) > 0 &&
+                                        ` (OT: ${formatHours(item.machine_overtime_hours)})`}
+                                    </Typography>
+                                  </Box>
+                                ) : (
+                                  <Typography variant="caption" sx={{ color: "#999" }}>
+                                    No biometric data
+                                  </Typography>
+                                )}
+                              </TableCell>
+                            )}
 
-                                    setEditFineMinutes(
-                                      Number(
-                                        item.fine_minutes ||
-                                          0
-                                      )
-                                    );
+                            {isAdmin && (
+                              <TableCell
+                                sx={{
+                                  borderBottom:
+                                    "none",
+                                  py: 1.5,
+                                }}
+                              >
+                                {item.status !==
+                                  "FUTURE" &&
+                                item.id ? (
+                                  <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                                    <Tooltip title="Manual Attendance Correction">
+                                      <IconButton
+                                        size="small"
+                                        onClick={() => {
+                                          setSelectedAttendance(
+                                            item
+                                          );
 
-                                    setOpenDialog(
-                                      true
-                                    );
-                                  }}
-                                  sx={{
-                                    color:
-                                      "#aaa",
-                                    "&:hover":
-                                      {
-                                        color:
-                                          "#1976d2",
-                                      },
-                                  }}
-                                >
-                                  <EditIcon fontSize="small" />
-                                </IconButton>
-                              ) : null}
-                            </TableCell>
+                                          setEditStatus(
+                                            item.status ||
+                                              ""
+                                          );
+
+                                          setEditRemarks(
+                                            item.remarks ||
+                                              ""
+                                          );
+
+                                          setEditOvertime(
+                                            Number(
+                                              item.overtime_hours ||
+                                                0
+                                            )
+                                          );
+
+                                          setEditFineMinutes(
+                                            Number(
+                                              item.fine_minutes ||
+                                                0
+                                            )
+                                          );
+
+                                          setEditReason("");
+
+                                          setOpenDialog(
+                                            true
+                                          );
+                                        }}
+                                        sx={{
+                                          color:
+                                            "#aaa",
+                                          "&:hover":
+                                            {
+                                              color:
+                                                "#1976d2",
+                                            },
+                                        }}
+                                      >
+                                        <EditIcon fontSize="small" />
+                                      </IconButton>
+                                    </Tooltip>
+
+                                    {item.is_manual_override && (
+                                      <Tooltip
+                                        title={
+                                          isSnapshotAvailable(item)
+                                            ? "Clear manual override and restore machine attendance"
+                                            : `Cannot restore: ${getSnapshotUnavailableReason(item)}`
+                                        }
+                                      >
+                                        <span>
+                                          <IconButton
+                                            size="small"
+                                            disabled={!isSnapshotAvailable(item)}
+                                            onClick={() => handleOpenClearDialog(item)}
+                                            sx={{
+                                              color: isSnapshotAvailable(item) ? "#d97706" : "#ccc",
+                                              "&:hover": {
+                                                color: isSnapshotAvailable(item) ? "#b45309" : "#ccc",
+                                              },
+                                            }}
+                                          >
+                                            <SettingsBackupRestoreIcon fontSize="small" />
+                                          </IconButton>
+                                        </span>
+                                      </Tooltip>
+                                    )}
+                                  </Box>
+                                ) : null}
+                              </TableCell>
+                            )}
                           </TableRow>
                         );
                       }
@@ -1064,12 +1326,11 @@ const Attendance = () => {
                       0 && (
                       <TableRow>
                         <TableCell
-                          colSpan={12}
+                          colSpan={isAdmin ? 13 : 8}
                           align="center"
                           sx={{
                             py: 5,
-                            color:
-                              "#888",
+                            color: "text.secondary",
                           }}
                         >
                           No attendance
@@ -1092,7 +1353,7 @@ const Attendance = () => {
                     "center",
                   p: 2,
                   borderTop:
-                    "1px solid #f0f0f0",
+                    "1px solid #E2E8F0",
                   gap: 2,
                   flexWrap:
                     "wrap",
@@ -1135,37 +1396,26 @@ const Attendance = () => {
                         fontWeight:
                           600,
                       },
-                    "& .Mui-selected":
-                      {
-                        backgroundColor:
-                          "#e3f2fd",
-                        color:
-                          "#1976d2",
-                        "&:hover":
-                          {
-                            backgroundColor:
-                              "#bbdefb",
-                          },
-                      },
                   }}
                 />
               </Box>
             </>
           )}
-        </Paper>
+        </SectionCard>
       </Box>
 
       {/* Attendance Correction Dialog */}
-      <Dialog
-        open={openDialog}
-        onClose={() =>
-          setOpenDialog(
-            false
-          )
-        }
-        maxWidth="sm"
-        fullWidth
-      >
+      {isAdmin && (
+        <Dialog
+          open={openDialog}
+          onClose={() =>
+            setOpenDialog(
+              false
+            )
+          }
+          maxWidth="sm"
+          fullWidth
+        >
         <DialogTitle
           sx={{
             fontWeight: 700,
@@ -1271,6 +1521,28 @@ const Attendance = () => {
             }
             sx={{ mt: 2 }}
           />
+
+          <TextField
+            fullWidth
+            required
+            multiline
+            rows={3}
+            label="Override Reason *"
+            placeholder="Reason for manual attendance correction (required for HR audit trail)"
+            value={editReason}
+            onChange={(e) =>
+              setEditReason(
+                e.target.value
+              )
+            }
+            slotProps={{
+              htmlInput: {
+                maxLength: 500,
+              },
+            }}
+            helperText={`${editReason.length}/500 (Required)`}
+            sx={{ mt: 2 }}
+          />
         </DialogContent>
 
         <DialogActions
@@ -1306,6 +1578,15 @@ const Attendance = () => {
                   return;
                 }
 
+                if (!editReason.trim()) {
+                  setSnackbar({
+                    open: true,
+                    message: "Override reason is required and cannot be empty.",
+                    severity: "error",
+                  });
+                  return;
+                }
+
                 await updateAttendance(
                   selectedAttendance.id,
                   {
@@ -1323,6 +1604,8 @@ const Attendance = () => {
                         editFineMinutes ||
                           0
                       ),
+                    override_reason:
+                      editReason.trim(),
                   }
                 );
 
@@ -1330,15 +1613,27 @@ const Attendance = () => {
                   false
                 );
 
+                setSnackbar({
+                  open: true,
+                  message: "Attendance updated successfully.",
+                  severity: "success",
+                });
+
                 await fetchAttendance();
-              } catch (error) {
+              } catch (error: any) {
                 console.error(
                   error
                 );
 
-                alert(
-                  "Failed to update attendance"
-                );
+                const message =
+                  error?.response?.data?.message ||
+                  "Failed to update attendance";
+
+                setSnackbar({
+                  open: true,
+                  message,
+                  severity: "error",
+                });
               }
             }}
             sx={{
@@ -1350,20 +1645,22 @@ const Attendance = () => {
           </Button>
         </DialogActions>
       </Dialog>
+      )}
 
       {/* Attendance Machine Sync Result Dialog */}
-      <Dialog
-        open={
-          syncDialogOpen
-        }
-        onClose={() =>
-          setSyncDialogOpen(
-            false
-          )
-        }
-        maxWidth="sm"
-        fullWidth
-      >
+      {isAdmin && (
+        <Dialog
+          open={
+            syncDialogOpen
+          }
+          onClose={() =>
+            setSyncDialogOpen(
+              false
+            )
+          }
+          maxWidth="sm"
+          fullWidth
+        >
         <DialogTitle
           sx={{
             fontWeight: 700,
@@ -1649,6 +1946,376 @@ const Attendance = () => {
           </Button>
         </DialogActions>
       </Dialog>
+      )}
+
+      {/* Clear Manual Attendance Override Confirmation Dialog (Admin only) */}
+      {isAdmin && (
+        <Dialog
+          open={openClearDialog}
+          onClose={handleCloseClearDialog}
+          maxWidth="md"
+          fullWidth
+        >
+          <DialogTitle
+            sx={{
+              fontWeight: 700,
+              display: "flex",
+              alignItems: "center",
+              gap: 1.5,
+              color: "#92400e",
+            }}
+          >
+            <SettingsBackupRestoreIcon />
+            Clear Manual Attendance Override
+          </DialogTitle>
+
+          <DialogContent dividers>
+            {clearTarget && (
+              <Box sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
+                {/* Employee and Date Header Info */}
+                <Paper
+                  variant="outlined"
+                  sx={{
+                    p: 2,
+                    borderRadius: 2,
+                    backgroundColor: "#f8fafc",
+                    borderColor: "#e2e8f0",
+                  }}
+                >
+                  <Box
+                    sx={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 2,
+                    }}
+                  >
+                    <Box>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                        Employee
+                      </Typography>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 700, color: "#0f172a" }}>
+                        {clearTarget.full_name} ({clearTarget.employee_code})
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary">
+                        Department: {clearTarget.department_name || "–"}
+                      </Typography>
+                    </Box>
+
+                    <Box sx={{ textAlign: { sm: "right" } }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                        Attendance Date
+                      </Typography>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 700, color: "#0f172a" }}>
+                        {formatDate(clearTarget.attendance_date)}
+                      </Typography>
+                      {clearTarget.override_at && (
+                        <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                          Overridden on: {formatDate(clearTarget.override_at)}
+                        </Typography>
+                      )}
+                    </Box>
+                  </Box>
+                </Paper>
+
+                {/* Machine Conflict Warning if active */}
+                {clearTarget.has_machine_conflict && (
+                  <Alert severity="warning" icon={<WarningAmberIcon />}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                      Biometric Machine Conflict Detected
+                    </Typography>
+                    <Typography variant="body2">
+                      {clearTarget.conflict_details ||
+                        "A conflict was flagged between this manual record and the biometric machine data."}
+                    </Typography>
+                  </Alert>
+                )}
+
+                {/* Side-by-side comparison between Manual Record and Machine Snapshot */}
+                <Box
+                  sx={{
+                    display: "grid",
+                    gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
+                    gap: 2,
+                  }}
+                >
+                  {/* Current Manual Attendance Card */}
+                  <Paper
+                    variant="outlined"
+                    sx={{
+                      p: 2,
+                      borderRadius: 2,
+                      borderColor: "#fde68a",
+                      backgroundColor: "#fffdf5",
+                    }}
+                  >
+                    <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1.5 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: "#92400e" }}>
+                        Current Manual Record
+                      </Typography>
+                      <Chip
+                        size="small"
+                        label="To Be Cleared"
+                        sx={{
+                          fontWeight: 700,
+                          fontSize: "0.7rem",
+                          height: 20,
+                          backgroundColor: "#fef3c7",
+                          color: "#92400e",
+                        }}
+                      />
+                    </Box>
+
+                    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Status:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                          {getStatusLabel(clearTarget.status)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Check In:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatTime(clearTarget.check_in)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Check Out:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatTime(clearTarget.check_out)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Total Hours:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatHours(clearTarget.total_hours)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Overtime:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatHours(clearTarget.overtime_hours)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Fine Minutes:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: "#b45309" }}>
+                          {clearTarget.fine_minutes || 0} min
+                        </Typography>
+                      </Box>
+
+                      {clearTarget.override_reason && (
+                        <Box sx={{ mt: 1, pt: 1, borderTop: "1px dashed #fde68a" }}>
+                          <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                            Previous Override Reason:
+                          </Typography>
+                          <Typography variant="caption" sx={{ fontStyle: "italic", color: "#78350f" }}>
+                            "{clearTarget.override_reason}"
+                          </Typography>
+                        </Box>
+                      )}
+                    </Box>
+                  </Paper>
+
+                  {/* Machine Snapshot to be restored */}
+                  <Paper
+                    variant="outlined"
+                    sx={{
+                      p: 2,
+                      borderRadius: 2,
+                      borderColor: "#a7f3d0",
+                      backgroundColor: "#f0fdf4",
+                    }}
+                  >
+                    <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 1.5 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: "#065f46" }}>
+                        Machine Snapshot
+                      </Typography>
+                      <Chip
+                        size="small"
+                        label="To Be Restored"
+                        sx={{
+                          fontWeight: 700,
+                          fontSize: "0.7rem",
+                          height: 20,
+                          backgroundColor: "#dcfce7",
+                          color: "#166534",
+                        }}
+                      />
+                    </Box>
+
+                    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Status:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: "#047857" }}>
+                          {clearTarget.machine_status ? getStatusLabel(clearTarget.machine_status) : "–"}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Check In:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatTime(clearTarget.machine_check_in)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Check Out:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatTime(clearTarget.machine_check_out)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Total Hours:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatHours(clearTarget.machine_total_hours)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Overtime:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {formatHours(clearTarget.machine_overtime_hours)}
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                        <Typography variant="body2" color="text.secondary">Fine Minutes:</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, color: "#047857" }}>
+                          0 min (Reset)
+                        </Typography>
+                      </Box>
+
+                      <Box sx={{ mt: 1, pt: 1, borderTop: "1px dashed #a7f3d0" }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                          Remarks Notice:
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: "#065f46" }}>
+                          Neutral clearing notice will be appended
+                        </Typography>
+                      </Box>
+                    </Box>
+                  </Paper>
+                </Box>
+
+                {/* Safety Warning */}
+                <Alert severity="info">
+                  <Typography variant="body2">
+                    Clearing this override will restore the machine-calculated attendance and discard manual modifications. Fine minutes will be reset to 0, and override status will be cleared.
+                  </Typography>
+                </Alert>
+
+                {/* Snapshot Unavailability Check */}
+                {!isSnapshotAvailable(clearTarget) && (
+                  <Alert severity="error">
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                      Restoration Unavailable
+                    </Typography>
+                    <Typography variant="body2">
+                      {getSnapshotUnavailableReason(clearTarget)}
+                    </Typography>
+                  </Alert>
+                )}
+
+                {/* Administrator Clear Reason Input */}
+                <TextField
+                  fullWidth
+                  required
+                  multiline
+                  rows={3}
+                  label="Administrative Clear Reason *"
+                  placeholder="State the reason for clearing this manual override (required for HR audit trail, minimum 5 characters)"
+                  value={clearReason}
+                  onChange={(e) => setClearReason(e.target.value)}
+                  disabled={clearLoading || !isSnapshotAvailable(clearTarget)}
+                  slotProps={{
+                    htmlInput: {
+                      maxLength: 500,
+                    },
+                  }}
+                  error={clearReason.length > 0 && clearReason.trim().length < 5}
+                  helperText={
+                    clearReason.length > 0 && clearReason.trim().length < 5
+                      ? "Clear reason must be at least 5 characters long (excluding whitespace)"
+                      : `${clearReason.trim().length}/500 (Minimum 5 characters required)`
+                  }
+                  sx={{ mt: 1 }}
+                />
+
+                {/* Backend Error Display */}
+                {clearError && (
+                  <Alert severity="error">
+                    {clearError}
+                  </Alert>
+                )}
+              </Box>
+            )}
+          </DialogContent>
+
+          <DialogActions sx={{ p: 2.5, px: 3 }}>
+            <Button
+              onClick={handleCloseClearDialog}
+              disabled={clearLoading}
+              sx={{ fontWeight: 600, color: "#666" }}
+            >
+              Cancel
+            </Button>
+
+            <Button
+              variant="contained"
+              disableElevation
+              disabled={
+                clearLoading ||
+                !clearTarget ||
+                !isSnapshotAvailable(clearTarget) ||
+                clearReason.trim().length < 5 ||
+                clearReason.trim().length > 500
+              }
+              onClick={handleConfirmClearOverride}
+              startIcon={
+                clearLoading ? (
+                  <CircularProgress size={18} color="inherit" />
+                ) : (
+                  <SettingsBackupRestoreIcon />
+                )
+              }
+              sx={{
+                fontWeight: 700,
+                borderRadius: 2,
+                backgroundColor: "#d97706",
+                "&:hover": {
+                  backgroundColor: "#b45309",
+                },
+              }}
+            >
+              {clearLoading ? "Restoring..." : "Clear Override & Restore"}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      )}
+
+      {/* Global Snackbar Notification */}
+      <Snackbar
+        open={snackbar.open}
+        autoHideDuration={6000}
+        onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}
+        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+      >
+        <Alert
+          severity={snackbar.severity}
+          onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}
+          variant="filled"
+          sx={{ width: "100%" }}
+        >
+          {snackbar.message}
+        </Alert>
+      </Snackbar>
     </AdminLayout>
   );
 };

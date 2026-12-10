@@ -30,6 +30,11 @@ export interface ChangePasswordResponse {
   message: string;
 }
 
+export interface LogoutResponse {
+  success: boolean;
+  message: string;
+}
+
 export const loginUser = async (
   username: string,
   password: string
@@ -42,6 +47,11 @@ export const loginUser = async (
     }
   );
 
+  return response.data;
+};
+
+export const logoutUser = async (): Promise<LogoutResponse> => {
+  const response = await api.post("/auth/logout");
   return response.data;
 };
 

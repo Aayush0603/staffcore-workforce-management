@@ -1,28 +1,33 @@
+import { useState } from "react";
 import { Box } from "@mui/material";
 
 import Navbar from "../../components/Navbar/Navbar";
-import Sidebar from "../../components/Sidebar/Sidebar";
+import Sidebar, { DRAWER_WIDTH } from "../../components/Sidebar/Sidebar";
 
 const AdminLayout = ({
   children,
 }: {
   children: React.ReactNode;
 }) => {
+  const [mobileOpen, setMobileOpen] = useState(false);
+
   return (
     <Box
       sx={{
         display: "flex",
         width: "100%",
         minHeight: "100vh",
-        background:
-          "linear-gradient(135deg, #f0fdf4 0%, #e0f2fe 50%, #f1f5f9 100%)",
+        backgroundColor: "#F4F7F9",
       }}
     >
       {/* Top Navbar */}
-      <Navbar />
+      <Navbar onMenuClick={() => setMobileOpen((prev) => !prev)} />
 
       {/* Left Sidebar */}
-      <Sidebar />
+      <Sidebar
+        mobileOpen={mobileOpen}
+        onClose={() => setMobileOpen(false)}
+      />
 
       {/* Main Content */}
       <Box
@@ -30,25 +35,26 @@ const AdminLayout = ({
         sx={{
           flexGrow: 1,
           minWidth: 0,
+          width: {
+            xs: "100%",
+            md: `calc(100% - ${DRAWER_WIDTH}px)`,
+          },
           minHeight: "100vh",
-          backgroundColor: "#F8FAFC",
+          backgroundColor: "#F4F7F9",
           boxSizing: "border-box",
 
           // Space for the fixed navbar
-          pt: "80px",
-
+          pt: "84px",
           pb: 3,
-
           px: {
             xs: 2,
             sm: 3,
             md: 4,
           },
 
-          // Allow long pages to scroll
+          // Allow long pages to scroll without horizontal overflow
           overflowY: "auto",
           overflowX: "hidden",
-
           scrollBehavior: "smooth",
         }}
       >
@@ -56,7 +62,7 @@ const AdminLayout = ({
           sx={{
             width: "100%",
             maxWidth: "100%",
-            minHeight: "calc(100vh - 104px)",
+            minHeight: "calc(100vh - 108px)",
             boxSizing: "border-box",
           }}
         >

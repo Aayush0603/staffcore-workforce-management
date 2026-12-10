@@ -1,56 +1,155 @@
-import { Request, Response, NextFunction } from "express";
+import {
+  Request,
+  Response,
+  NextFunction,
+} from "express";
+
 import jwt from "jsonwebtoken";
 
-export interface AuthRequest extends Request {
+import pool from "../config/db";
+import { JWT_SECRET } from "../config/env";
+
+export interface AuthRequest
+  extends Request {
   user?: any;
 }
 
-export const authenticateToken = (
+
+export const authenticateToken = async (
   req: AuthRequest,
   res: Response,
   next: NextFunction
-): void => {
+): Promise<void> => {
+  const authHeader = req.headers.authorization;
 
-  const authHeader =
-    req.headers.authorization;
+  if (!authHeader) {
+    res.status(401).json({
+      success: false,
+      message: "Access token required",
+    });
+    return;
+  }
 
-  const token =
-    authHeader?.split(" ")[1];
+  const parts = authHeader.trim().split(/\s+/);
 
-  if (!token) {
+  if (
+    parts.length !== 2 ||
+    parts[0].toLowerCase() !== "bearer" ||
+    !parts[1]
+  ) {
+    res.status(401).json({
+      success: false,
+      message: "Invalid authorization header format",
+    });
+    return;
+  }
+
+  let decoded: any;
+
+  try {
+    decoded = jwt.verify(parts[1], JWT_SECRET);
+  } catch (error) {
+    if (
+      error instanceof jwt.TokenExpiredError
+    ) {
+      res.status(401).json({
+        success: false,
+        message: "Access token has expired",
+      });
+      return;
+    }
+
+    if (
+      error instanceof jwt.JsonWebTokenError
+    ) {
+      res.status(401).json({
+        success: false,
+        message: "Invalid access token",
+      });
+      return;
+    }
+
+    console.error("JWT verification failed:", error);
 
     res.status(401).json({
       success: false,
-      message:
-        "Access token required",
+      message: "Authentication failed",
     });
+    return;
+  }
 
+  if (
+    !decoded ||
+    typeof decoded !== "object" ||
+    !Number.isInteger(decoded.id) ||
+    decoded.id <= 0
+  ) {
+    res.status(401).json({
+      success: false,
+      message: "Invalid access token",
+    });
     return;
   }
 
   try {
+    const result = await pool.query(
+      `
+      SELECT
+        id,
+        username,
+        role,
+        employee_id,
+        is_active,
+        token_version
+      FROM users
+      WHERE id = $1
+      `,
+      [decoded.id]
+    );
 
-    const decoded =
-      jwt.verify(
-        token,
-        process.env.JWT_SECRET as string
-      );
+    if (result.rows.length === 0) {
+      res.status(401).json({
+        success: false,
+        message: "User account not found",
+      });
+      return;
+    }
 
-    req.user = decoded;
+    const user = result.rows[0];
+
+    if (!user.is_active) {
+      res.status(401).json({
+        success: false,
+        message: "This account has been deactivated",
+      });
+      return;
+    }
+
+    if (
+  !Number.isInteger(decoded.token_version) ||
+  decoded.token_version !== user.token_version
+) {
+  res.status(401).json({
+    success: false,
+    message: "Session expired. Please log in again.",
+  });
+  return;
+}
+
+    req.user = {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      employee_id: user.employee_id,
+    };
 
     next();
+  } catch (error) {
+    console.error("AUTHENTICATION DATABASE ERROR:", error);
 
-  } catch (error: any) {
-
-  console.error(
-    "JWT ERROR:",
-    error
-  );
-
-  res.status(403).json({
-    success: false,
-    message:
-      error?.message || "Invalid token",
-  });
-}
+    res.status(500).json({
+      success: false,
+      message: "Authentication service temporarily unavailable",
+    });
+  }
 };

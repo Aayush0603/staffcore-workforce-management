@@ -15,7 +15,6 @@ import employeePersonalRoutes from "./routes/employeePersonalRoutes";
 import employeeAddressRoutes from "./routes/employeeAddressRoutes";
 import employeeEmploymentRoutes from "./routes/employeeEmploymentRoutes";
 import employeeBankRoutes from "./routes/employeeBankRoutes";
-import employeeWeeklyOffRoutes from "./routes/employeeWeeklyOffRoutes";
 import uploadRoutes from "./routes/upload.routes";
 import salaryStructureRoutes from "./routes/salaryStructure.routes";
 import payrollAdjustmentRoutes from "./routes/payrollAdjustment.routes";
@@ -23,6 +22,11 @@ import payrollExportRoutes from "./routes/payrollExport.routes";
 import organizationRoutes from "./routes/organization.routes";
 import notificationRoutes from "./routes/notification.routes";
 import attendanceMachineRoutes from "./routes/attendanceMachine.routes";
+import userRoutes from "./routes/user.routes";
+import auditLogRoutes from "./routes/auditLog.routes";
+import dailyDutyRoutes from "./routes/dailyDuty.routes";
+
+
 
 const app = express();
 
@@ -32,7 +36,7 @@ app.use(
   })
 );
 
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 
 app.use("/api/departments", departmentRoutes);
 app.use("/api/employees", employeeRoutes);
@@ -46,7 +50,6 @@ app.use("/api/employees",employeePersonalRoutes);
 app.use("/api/employees",employeeAddressRoutes);
 app.use("/api/employees",employeeEmploymentRoutes);
 app.use("/api/employees",employeeBankRoutes);
-app.use("/api/employees",employeeWeeklyOffRoutes);
 app.use("/api/upload",uploadRoutes);
 app.use("/api/salary-structures",salaryStructureRoutes);
 app.use("/api/payroll-adjustments",payrollAdjustmentRoutes);
@@ -54,14 +57,17 @@ app.use("/api/payroll/export",payrollExportRoutes);
 app.use("/api/organization",organizationRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/attendance-machine", attendanceMachineRoutes);
+app.use("/api/users", userRoutes);
+app.use("/api/audit-logs", auditLogRoutes);
+app.use("/api/daily-duties", dailyDutyRoutes);
 
 
 app.use(
-  "/uploads",
+  "/uploads/organization/logo",
   express.static(
     path.join(
       __dirname,
-      "../uploads"
+      "../uploads/organization/logo"
     )
   )
 );

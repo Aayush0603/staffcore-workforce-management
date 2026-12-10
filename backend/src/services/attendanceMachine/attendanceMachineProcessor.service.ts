@@ -4,6 +4,8 @@ import {
   AttendanceStatus,
   ProcessedAttendance,
   MachineTransaction,
+  ProcessingStatus,
+  PunchPair,
 } from "./types";
 
 import {
@@ -94,9 +96,13 @@ function createAttendanceRecord(
   machineUserId: string,
   workDate: string,
   checkIn: string,
-  checkOut: string,
+  checkOut: string | null,
   totalHours: number,
-  requiredHours: number
+  requiredHours: number,
+  processingStatus: ProcessingStatus = "PROCESSED",
+  message = "Attendance processed successfully.",
+  pairs: PunchPair[] = [],
+  unmatchedPunch: string | null = null
 ): ProcessedAttendance {
   const calculation =
   calculateAttendanceFromHours(
@@ -131,11 +137,13 @@ function createAttendanceRecord(
     attendanceStatus:
       calculation.status,
 
-    processingStatus:
-      "PROCESSED",
+    processingStatus,
 
-    message:
-      "Attendance processed successfully.",
+    message,
+
+    pairs,
+
+    unmatchedPunch,
   };
 }
 
@@ -309,380 +317,247 @@ async function processEmployeeTransactions(
   deviceSerial: string,
   transactions: MachineTransaction[]
 ): Promise<ProcessedAttendance[]> {
-  /*
-   * Always process punches chronologically.
-   */
-  const sortedTransactions =
-    [...transactions].sort(
-      (a, b) =>
-        getTimestamp(
-          a.transactionTime
-        ) -
-        getTimestamp(
-          b.transactionTime
-        )
-    );
+  const sortedTransactions = [...transactions].sort(
+    (a, b) =>
+      getTimestamp(a.transactionTime) -
+      getTimestamp(b.transactionTime)
+  );
 
-  /*
-   * Nothing to process.
-   */
-  if (
-    sortedTransactions.length === 0
-  ) {
+  if (sortedTransactions.length === 0) {
     return [];
   }
 
   /*
-   * The first punch determines the
-   * logical work date used for this
-   * machine transaction group.
-   */
-  const firstTransaction =
-    sortedTransactions[0];
-
-  const initialWorkDate =
-    getDatePart(
-      firstTransaction.transactionTime
-    );
-
-  /*
-   * Resolve machine user to employee
-   * using the SAME PostgreSQL transaction.
-   */
-  const mapping =
-    await resolveMachineEmployeeWithClient(
-      client,
-      machineUserId,
-      deviceSerial,
-      initialWorkDate
-    );
-
-  /*
-   * Unknown or ambiguous machine mapping.
+   * Pair punches chronologically first.
    *
-   * Never guess an employee.
+   * Each completed pair belongs to the calendar date
+   * of its check-in. This preserves overnight shifts:
+   * 22:00 on Oct 12 -> 06:00 on Oct 13 belongs to Oct 12.
    */
-  if (
-    mapping.status !==
-    "MAPPED"
-  ) {
-    return [
-      createMachineMappingResult(
-        machineUserId,
-        initialWorkDate,
-        firstTransaction.transactionTime,
-        mapping.status ===
-          "AMBIGUOUS_MACHINE_MAPPING"
-          ? "AMBIGUOUS_MACHINE_MAPPING"
-          : "UNKNOWN_MACHINE_USER",
-        mapping.message
-      ),
-    ];
-  }
+  type WorkdayPunches = {
+    pairs: PunchPair[];
+    unmatchedCheckIn: string | null;
+    firstPunch: string;
+  };
 
-  const employeeId =
-    mapping.mapping!.employeeId;
+  const workdays = new Map<string, WorkdayPunches>();
 
-  const employeeCode =
-    mapping.mapping!.employeeCode;
+  const getWorkday = (workDate: string): WorkdayPunches => {
+    let workday = workdays.get(workDate);
 
-  const employeeName =
-    mapping.mapping!.employeeName;
+    if (!workday) {
+      workday = {
+        pairs: [],
+        unmatchedCheckIn: null,
+        firstPunch: "",
+      };
 
-  /*
-   * Resolve the employee's shift
-   * using the SAME PostgreSQL transaction.
-   */
-  const shift =
-    await resolveEmployeeShiftWithClient(
-      client,
-      employeeId,
-      initialWorkDate
-    );
+      workdays.set(workDate, workday);
+    }
 
-  /*
-   * No shift assignment.
-   */
-  if (
-    shift.status ===
-    "NO_SHIFT_ASSIGNMENT"
-  ) {
-    return [
-      createNoShiftResult(
-        employeeId,
-        employeeCode,
-        employeeName,
-        machineUserId,
-        initialWorkDate,
-        firstTransaction.transactionTime
-      ),
-    ];
-  }
-
-  /*
-   * Ambiguous shift assignment.
-   *
-   * Never guess the shift.
-   */
-  if (
-    shift.status ===
-    "AMBIGUOUS_SHIFT_ASSIGNMENT"
-  ) {
-    return [
-      createAmbiguousShiftResult(
-        employeeId,
-        employeeCode,
-        employeeName,
-        machineUserId,
-        initialWorkDate,
-        firstTransaction.transactionTime
-      ),
-    ];
-  }
-
-  /*
-   * Exactly one shift was resolved.
-   */
-  const requiredHours =
-    shift.shift!.requiredHours;
-
-  /*
-   * We will collect completed punch
-   * pairs here.
-   */
-  const completedPairs: Array<{
-    checkIn: string;
-    checkOut: string;
-    hours: number;
-  }> = [];
+    return workday;
+  };
 
   let index = 0;
 
-  while (
-    index <
-    sortedTransactions.length
-  ) {
-    const checkIn =
-      sortedTransactions[index];
+  while (index < sortedTransactions.length) {
+    const checkIn = sortedTransactions[index];
+    const checkOut = sortedTransactions[index + 1];
 
-    const checkOut =
-      sortedTransactions[
-        index + 1
-      ];
+    const workDate = getDatePart(checkIn.transactionTime);
+    const workday = getWorkday(workDate);
 
-    /*
-     * If there is no following punch,
-     * the final check-in has no checkout.
-     */
-    if (!checkOut) {
-      /*
-       * If we already have completed pairs,
-       * we still return a missing-checkout
-       * result rather than pretending the day
-       * is complete.
-       */
-      if (
-        completedPairs.length > 0
-      ) {
-        return [
-          {
-            employeeId,
-
-            employeeCode,
-
-            employeeName,
-
-            machineUserId,
-
-            workDate:
-              initialWorkDate,
-
-            checkIn:
-              completedPairs[0]
-                .checkIn,
-
-            checkOut: null,
-
-            totalHours: 0,
-
-            requiredHours,
-
-            overtimeHours: 0,
-
-            attendanceStatus:
-              "UNMARKED",
-
-            processingStatus:
-              "MISSING_CHECKOUT",
-
-            message:
-              "Check-in found but checkout is missing.",
-          },
-        ];
-      }
-
-      return [
-        {
-          employeeId,
-
-          employeeCode,
-
-          employeeName,
-
-          machineUserId,
-
-          workDate:
-            initialWorkDate,
-
-          checkIn:
-            checkIn.transactionTime,
-
-          checkOut: null,
-
-          totalHours: 0,
-
-          requiredHours,
-
-          overtimeHours: 0,
-
-          attendanceStatus:
-            "UNMARKED",
-
-          processingStatus:
-            "MISSING_CHECKOUT",
-
-          message:
-            "Check-in found but checkout is missing.",
-        },
-      ];
+    if (!workday.firstPunch) {
+      workday.firstPunch = checkIn.transactionTime;
     }
 
-    /*
-     * Calculate the completed punch pair.
-     */
-const pairHours =
-  calculateWorkedHours(
-    new Date(
-      checkIn.transactionTime
-    ),
-    new Date(
-      checkOut.transactionTime
-    )
-  );
+    if (!checkOut) {
+      workday.unmatchedCheckIn = checkIn.transactionTime;
+      break;
+    }
 
-    /*
-     * Ignore invalid negative/zero
-     * duration pairs rather than producing
-     * corrupt attendance.
-     */
-    if (
-      pairHours > 0
-    ) {
-      completedPairs.push({
-        checkIn:
-          checkIn.transactionTime,
+    const pairHours = calculateWorkedHours(
+      new Date(checkIn.transactionTime),
+      new Date(checkOut.transactionTime)
+    );
 
-        checkOut:
-          checkOut.transactionTime,
-
-        hours:
-          pairHours,
+    if (pairHours > 0) {
+      workday.pairs.push({
+        checkIn: checkIn.transactionTime,
+        checkOut: checkOut.transactionTime,
+        hours: pairHours,
       });
     }
 
-    /*
-     * Move to the next punch pair.
-     */
     index += 2;
   }
 
   /*
-   * No valid completed pairs.
+   * Resolve mapping and shift separately for each workday.
+   * Completed pairs from different dates are never combined.
    */
-  if (
-    completedPairs.length === 0
-  ) {
-    return [
-      {
+  const results: ProcessedAttendance[] = [];
+
+  for (const [workDate, workday] of workdays.entries()) {
+    const mapping = await resolveMachineEmployeeWithClient(
+      client,
+      machineUserId,
+      deviceSerial,
+      workDate
+    );
+
+    if (mapping.status !== "MAPPED") {
+      results.push(
+        createMachineMappingResult(
+          machineUserId,
+          workDate,
+          workday.firstPunch,
+          mapping.status === "AMBIGUOUS_MACHINE_MAPPING"
+            ? "AMBIGUOUS_MACHINE_MAPPING"
+            : "UNKNOWN_MACHINE_USER",
+          mapping.message
+        )
+      );
+
+      continue;
+    }
+
+    const employeeId = mapping.mapping!.employeeId;
+    const employeeCode = mapping.mapping!.employeeCode;
+    const employeeName = mapping.mapping!.employeeName;
+
+    const shift = await resolveEmployeeShiftWithClient(
+      client,
+      employeeId,
+      workDate
+    );
+
+    if (shift.status === "NO_SHIFT_ASSIGNMENT") {
+      results.push(
+        createNoShiftResult(
+          employeeId,
+          employeeCode,
+          employeeName,
+          machineUserId,
+          workDate,
+          workday.firstPunch
+        )
+      );
+
+      continue;
+    }
+
+    if (shift.status === "AMBIGUOUS_SHIFT_ASSIGNMENT") {
+      results.push(
+        createAmbiguousShiftResult(
+          employeeId,
+          employeeCode,
+          employeeName,
+          machineUserId,
+          workDate,
+          workday.firstPunch
+        )
+      );
+
+      continue;
+    }
+
+    const requiredHours = shift.shift!.requiredHours;
+
+    /*
+     * If no valid completed punch pairs exist for this workday
+     * (e.g. only one punch, or all pairs had zero/invalid duration).
+     */
+    if (workday.pairs.length === 0) {
+      results.push({
         employeeId,
-
         employeeCode,
-
         employeeName,
-
         machineUserId,
-
-        workDate:
-          initialWorkDate,
-
-        checkIn:
-          firstTransaction.transactionTime,
-
+        workDate,
+        checkIn: workday.unmatchedCheckIn || workday.firstPunch || null,
         checkOut: null,
-
         totalHours: 0,
-
         requiredHours,
-
         overtimeHours: 0,
+        attendanceStatus: "UNMARKED",
+        processingStatus: "MISSING_CHECKOUT",
+        message: workday.unmatchedCheckIn
+          ? "Check-in found but checkout is missing."
+          : "No valid completed punch pair was found for this workday.",
+        pairs: [],
+        unmatchedPunch: workday.unmatchedCheckIn || workday.firstPunch || null,
+      });
 
-        attendanceStatus:
-          "UNMARKED",
+      continue;
+    }
 
-        processingStatus:
-          "MISSING_CHECKOUT",
-
-        message:
-          "Check-in found but checkout is missing.",
-      },
-    ];
-  }
-
-  /*
-   * Aggregate all completed periods.
-   *
-   * Example:
-   *
-   * 5h + 3h = 8h
-   */
-  const totalHours =
-    completedPairs.reduce(
-      (
-        total,
-        pair
-      ) =>
-        total +
-        pair.hours,
+    /*
+     * Aggregate completed periods belonging to this workday.
+     * Example: 4 hours + 4 hours = 8 hours.
+     */
+    const totalHours = workday.pairs.reduce(
+      (total, pair) => total + pair.hours,
       0
     );
 
-  /*
-   * The attendance starts at the
-   * first check-in and ends at the
-   * final checkout.
-   */
-  const aggregatedCheckIn =
-    completedPairs[0]
-      .checkIn;
+    const aggregatedCheckIn = workday.pairs[0].checkIn;
 
-  const aggregatedCheckOut =
-    completedPairs[
-      completedPairs.length - 1
-    ].checkOut;
+    const aggregatedCheckOut =
+      workday.pairs[workday.pairs.length - 1].checkOut;
 
-  return [
-    createAttendanceRecord(
-      employeeId,
-      employeeCode,
-      employeeName,
-      machineUserId,
-      initialWorkDate,
-      aggregatedCheckIn,
-      aggregatedCheckOut,
-      totalHours,
-      requiredHours
-    ),
-  ];
+    /*
+     * If an unmatched final check-in punch exists (e.g. 3 punches: 08:00, 12:00, 13:00),
+     * retain all completed pairs and hours, preserve the unmatched punch separately,
+     * and flag the processing status as MISSING_CHECKOUT for HR review.
+     */
+    if (workday.unmatchedCheckIn) {
+      results.push(
+        createAttendanceRecord(
+          employeeId,
+          employeeCode,
+          employeeName,
+          machineUserId,
+          workDate,
+          aggregatedCheckIn,
+          null,
+          totalHours,
+          requiredHours,
+          "MISSING_CHECKOUT",
+          "Completed punch pairs processed, but final checkout is missing.",
+          workday.pairs,
+          workday.unmatchedCheckIn
+        )
+      );
+
+      continue;
+    }
+
+    /*
+     * All punches paired cleanly (e.g. 2 or 4 punches).
+     */
+    results.push(
+      createAttendanceRecord(
+        employeeId,
+        employeeCode,
+        employeeName,
+        machineUserId,
+        workDate,
+        aggregatedCheckIn,
+        aggregatedCheckOut,
+        totalHours,
+        requiredHours,
+        "PROCESSED",
+        "Attendance processed successfully.",
+        workday.pairs,
+        null
+      )
+    );
+  }
+
+  return results.sort((a, b) =>
+    a.workDate.localeCompare(b.workDate)
+  );
 }
 
 /*

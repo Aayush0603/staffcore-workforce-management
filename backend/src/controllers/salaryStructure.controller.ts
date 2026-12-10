@@ -1,26 +1,102 @@
 import { Request, Response } from "express";
+import { PoolClient } from "pg";
 import pool from "../config/db";
+import { AuthRequest } from "../middleware/auth.middleware";
+import { insertAuditLogInTransaction } from "../services/audit.service";
+import {
+  isValidIsoDate,
+  parseFiniteNonNegativeNumber,
+  parseOptionalNonNegativeNumber,
+  parsePositiveInteger,
+} from "../utils/validation";
 
 export const createSalaryStructure = async (
   req: Request,
   res: Response
 ): Promise<void> => {
+  let client: PoolClient | undefined;
+  let transactionStarted = false;
+
   try {
+    const adminUserId = (req as AuthRequest).user?.id;
+    if (!adminUserId) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ success: false, message: "Invalid request body" });
+      return;
+    }
+
     const {
-  employee_id,
-  basic_salary,
-  hra,
-  allowance,
-  overtime_rate,
-  pf,
-  pt,
-  lic,
-  deduction,
-  effective_from,
-} = req.body;
+      employee_id: rawEmployeeId,
+      basic_salary: rawBasicSalary,
+      hra: rawHra,
+      allowance: rawAllowance,
+      overtime_rate: rawOvertimeRate,
+      pf: rawPf,
+      pt: rawPt,
+      lic: rawLic,
+      deduction: rawDeduction,
+      effective_from: rawEffectiveFrom,
+    } = body as Record<string, unknown>;
+
+    const employee_id = parsePositiveInteger(rawEmployeeId);
+    if (!employee_id) {
+      res.status(400).json({ success: false, message: "Invalid employee_id" });
+      return;
+    }
+
+    const basic_salary = parseFiniteNonNegativeNumber(rawBasicSalary);
+    if (basic_salary === null) {
+      res.status(400).json({
+        success: false,
+        message: "basic_salary must be a finite non-negative number",
+      });
+      return;
+    }
+
+    const hra = parseOptionalNonNegativeNumber(rawHra, 0);
+    const allowance = parseOptionalNonNegativeNumber(rawAllowance, 0);
+    const overtime_rate = parseOptionalNonNegativeNumber(rawOvertimeRate, 0);
+    const pf = parseOptionalNonNegativeNumber(rawPf, 0);
+    const pt = parseOptionalNonNegativeNumber(rawPt, 0);
+    const lic = parseOptionalNonNegativeNumber(rawLic, 0);
+    const deduction = parseOptionalNonNegativeNumber(rawDeduction, 0);
+
+    if (
+      !hra.valid ||
+      !allowance.valid ||
+      !overtime_rate.valid ||
+      !pf.valid ||
+      !pt.valid ||
+      !lic.valid ||
+      !deduction.valid
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Salary components and deductions must be finite non-negative numbers",
+      });
+      return;
+    }
+
+    if (!isValidIsoDate(rawEffectiveFrom)) {
+      res.status(400).json({
+        success: false,
+        message: "Valid effective_from in YYYY-MM-DD format is required",
+      });
+      return;
+    }
+    const effective_from = rawEffectiveFrom.trim();
+
+    client = await pool.connect();
+    await client.query("BEGIN");
+    transactionStarted = true;
 
     const employeeCheck =
-  await pool.query(
+  await client.query(
     `
     SELECT id
     FROM employees
@@ -32,6 +108,8 @@ export const createSalaryStructure = async (
 if (
   employeeCheck.rows.length === 0
 ) {
+  await client.query("ROLLBACK");
+  transactionStarted = false;
   res.status(404).json({
     success: false,
     message: "Employee not found",
@@ -40,7 +118,7 @@ if (
 }
 
 const existingSalary =
-  await pool.query(
+  await client.query(
     `
     SELECT id
     FROM salary_structures
@@ -56,6 +134,8 @@ const existingSalary =
 if (
   existingSalary.rows.length > 0
 ) {
+  await client.query("ROLLBACK");
+  transactionStarted = false;
   res.status(400).json({
     success: false,
     message:
@@ -64,7 +144,7 @@ if (
   return;
 }
 
-    const result = await pool.query(
+    const result = await client.query(
 
       `
       INSERT INTO salary_structures
@@ -89,29 +169,54 @@ VALUES
       [
   employee_id,
   basic_salary,
-  hra,
-  allowance,
-  overtime_rate,
-  pf,
-  pt,
-  lic,
-  deduction,
+  hra.value,
+  allowance.value,
+  overtime_rate.value,
+  pf.value,
+  pt.value,
+  lic.value,
+  deduction.value,
   effective_from,
 ]
     );
 
+    const createdSalary = result.rows[0];
+
+    await insertAuditLogInTransaction(client, {
+      userId: adminUserId,
+      action: "CREATE",
+      module: "SALARY_STRUCTURE",
+      recordId: Number(createdSalary.id),
+      details: {
+        employee_id,
+        effective_from,
+      },
+    });
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
     res.status(201).json({
       success: true,
-      data: result.rows[0],
+      data: createdSalary,
     });
 
   } catch (error) {
+    if (transactionStarted && client) {
+      await client.query("ROLLBACK").catch((rollbackErr: unknown) => {
+        console.error("Salary structure creation rollback failed:", rollbackErr);
+      });
+    }
     console.error(error);
 
     res.status(500).json({
       success: false,
       message: "Failed to create salary structure",
     });
+  } finally {
+    if (client) {
+      client.release();
+    }
   }
 };
 
@@ -174,7 +279,14 @@ export const getSalaryHistory = async (
 ): Promise<void> => {
   try {
 
-    const { employeeId } = req.params;
+    const employeeId = parsePositiveInteger(req.params.employeeId);
+    if (!employeeId) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid employee ID",
+      });
+      return;
+    }
 
     const result = await pool.query(
       `

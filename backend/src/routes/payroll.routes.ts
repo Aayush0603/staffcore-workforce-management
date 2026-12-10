@@ -3,7 +3,8 @@ import { Router } from "express";
 import {
   generatePayroll,
   getPayrolls,
-  updatePayrollForEmployee
+  updatePayrollForEmployee,
+  finalizePayroll,
 } from "../controllers/payroll.controller";
 import { authenticateToken } from "../middleware/auth.middleware";
 import { authorizeRoles } from "../middleware/role.middleware";
@@ -15,6 +16,13 @@ router.post(
   authenticateToken,
   authorizeRoles("ADMIN"),
   generatePayroll
+);
+
+router.post(
+  "/finalize",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  finalizePayroll
 );
 
 router.post(

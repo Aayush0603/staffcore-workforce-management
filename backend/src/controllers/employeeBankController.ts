@@ -1,22 +1,100 @@
 import { Request, Response } from "express";
+import { PoolClient } from "pg";
 import pool from "../config/db";
+import { AuthRequest } from "../middleware/auth.middleware";
+import { insertAuditLogInTransaction } from "../services/audit.service";
+import { parseOptionalTrimmedString, parsePositiveInteger } from "../utils/validation";
+
+const BANK_FIELDS = [
+  "bank_name",
+  "ifsc_code",
+  "account_number",
+  "account_holder_name",
+  "upi_id",
+] as const;
+
+function collectBankFields(body: unknown): string[] {
+  const b = body as Record<string, unknown>;
+  return BANK_FIELDS.filter((key) => b[key] !== undefined);
+}
+
+function validateBankBody(body: unknown):
+  | {
+      valid: true;
+      data: {
+        bank_name: string | null;
+        ifsc_code: string | null;
+        account_number: string | null;
+        account_holder_name: string | null;
+        upi_id: string | null;
+      };
+    }
+  | { valid: false; message: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { valid: false, message: "Invalid request body" };
+  }
+
+  const b = body as Record<string, unknown>;
+  const bankName = parseOptionalTrimmedString(b.bank_name);
+  const ifscCode = parseOptionalTrimmedString(b.ifsc_code);
+  const accountNumber = parseOptionalTrimmedString(b.account_number);
+  const accountHolderName = parseOptionalTrimmedString(b.account_holder_name);
+  const upiId = parseOptionalTrimmedString(b.upi_id);
+
+  if (
+    !bankName.valid ||
+    !ifscCode.valid ||
+    !accountNumber.valid ||
+    !accountHolderName.valid ||
+    !upiId.valid
+  ) {
+    return { valid: false, message: "Invalid string field in bank details" };
+  }
+
+  return {
+    valid: true,
+    data: {
+      bank_name: bankName.value,
+      ifsc_code: ifscCode.value,
+      account_number: accountNumber.value,
+      account_holder_name: accountHolderName.value,
+      upi_id: upiId.value,
+    },
+  };
+}
 
 export const createBankDetails = async (
   req: Request,
   res: Response
 ): Promise<void> => {
+  let client: PoolClient | undefined;
+  let transactionStarted = false;
+
   try {
-    const { id } = req.params;
+    const adminUserId = (req as AuthRequest).user?.id;
+    if (!adminUserId) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
 
-    const {
-      bank_name,
-      ifsc_code,
-      account_number,
-      account_holder_name,
-      upi_id,
-    } = req.body;
+    const employeeId = parsePositiveInteger(req.params.id);
+    if (!employeeId) {
+      res.status(400).json({ success: false, message: "Invalid employee ID" });
+      return;
+    }
 
-    const result = await pool.query(
+    const validated = validateBankBody(req.body);
+    if (!validated.valid) {
+      res.status(400).json({ success: false, message: validated.message });
+      return;
+    }
+
+    const d = validated.data;
+    client = await pool.connect();
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const result = await client.query(
       `
       INSERT INTO employee_bank_details
       (
@@ -32,28 +110,57 @@ export const createBankDetails = async (
       RETURNING *
       `,
       [
-        id,
-        bank_name,
-        ifsc_code,
-        account_number,
-        account_holder_name,
-        upi_id,
+        employeeId,
+        d.bank_name,
+        d.ifsc_code,
+        d.account_number,
+        d.account_holder_name,
+        d.upi_id,
       ]
     );
 
-    res.status(201).json({
-      success: true,
-      data: result.rows[0],
+    const savedRow = result.rows[0];
+    await insertAuditLogInTransaction(client, {
+      userId: adminUserId,
+      action: "CREATE",
+      module: "EMPLOYEE_BANK",
+      recordId: Number(savedRow.id),
+      details: {
+        employee_id: employeeId,
+        updated_fields: collectBankFields(req.body),
+      },
     });
 
-  } catch (error) {
-    console.error(error);
+    await client.query("COMMIT");
+    transactionStarted = false;
+
+    res.status(201).json({
+      success: true,
+      data: savedRow,
+    });
+
+  } catch (error: any) {
+    if (transactionStarted && client) {
+      await client.query("ROLLBACK").catch(() => {
+        console.error("Bank details creation rollback failed");
+      });
+    }
+    console.error("Failed to create bank details");
+
+    if (error?.code === "23503") {
+      res.status(404).json({ success: false, message: "Employee not found" });
+      return;
+    }
 
     res.status(500).json({
       success: false,
       message:
         "Failed to create bank details",
     });
+  } finally {
+    if (client) {
+      client.release();
+    }
   }
 };
 
@@ -62,7 +169,11 @@ export const getBankDetails = async (
   res: Response
 ): Promise<void> => {
   try {
-    const { id } = req.params;
+    const employeeId = parsePositiveInteger(req.params.id);
+    if (!employeeId) {
+      res.status(400).json({ success: false, message: "Invalid employee ID" });
+      return;
+    }
 
     const result = await pool.query(
       `
@@ -70,7 +181,7 @@ export const getBankDetails = async (
       FROM employee_bank_details
       WHERE employee_id = $1
       `,
-      [id]
+      [employeeId]
     );
 
     res.status(200).json({
@@ -93,18 +204,34 @@ export const updateBankDetails = async (
   req: Request,
   res: Response
 ): Promise<void> => {
+  let client: PoolClient | undefined;
+  let transactionStarted = false;
+
   try {
-    const { id } = req.params;
+    const adminUserId = (req as AuthRequest).user?.id;
+    if (!adminUserId) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
 
-    const {
-      bank_name,
-      ifsc_code,
-      account_number,
-      account_holder_name,
-      upi_id,
-    } = req.body;
+    const employeeId = parsePositiveInteger(req.params.id);
+    if (!employeeId) {
+      res.status(400).json({ success: false, message: "Invalid employee ID" });
+      return;
+    }
 
-    const result = await pool.query(
+    const validated = validateBankBody(req.body);
+    if (!validated.valid) {
+      res.status(400).json({ success: false, message: validated.message });
+      return;
+    }
+
+    const d = validated.data;
+    client = await pool.connect();
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const result = await client.query(
       `
       UPDATE employee_bank_details
       SET
@@ -118,27 +245,58 @@ export const updateBankDetails = async (
       RETURNING *
       `,
       [
-        bank_name,
-        ifsc_code,
-        account_number,
-        account_holder_name,
-        upi_id,
-        id,
+        d.bank_name,
+        d.ifsc_code,
+        d.account_number,
+        d.account_holder_name,
+        d.upi_id,
+        employeeId,
       ]
     );
 
+    if (result.rowCount === 0 || result.rows.length === 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(404).json({ success: false, message: "Bank details not found" });
+      return;
+    }
+
+    const savedRow = result.rows[0];
+    await insertAuditLogInTransaction(client, {
+      userId: adminUserId,
+      action: "UPDATE",
+      module: "EMPLOYEE_BANK",
+      recordId: Number(savedRow.id),
+      details: {
+        employee_id: employeeId,
+        updated_fields: collectBankFields(req.body),
+      },
+    });
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
     res.status(200).json({
       success: true,
-      data: result.rows[0],
+      data: savedRow,
     });
 
   } catch (error) {
-    console.error(error);
+    if (transactionStarted && client) {
+      await client.query("ROLLBACK").catch(() => {
+        console.error("Bank details update rollback failed");
+      });
+    }
+    console.error("Failed to update bank details");
 
     res.status(500).json({
       success: false,
       message:
         "Failed to update bank details",
     });
+  } finally {
+    if (client) {
+      client.release();
+    }
   }
 };

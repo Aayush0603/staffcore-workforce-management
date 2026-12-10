@@ -15,6 +15,7 @@ const router = Router();
 router.get(
   "/",
   authenticateToken,
+  authorizeRoles("ADMIN"),
   getShifts
 );
 
@@ -35,12 +36,14 @@ router.post(
 router.get(
   "/current/:employeeId",
   authenticateToken,
+  authorizeRoles("ADMIN"),
   getCurrentShift
 );
 
 router.get(
   "/history/:employeeId",
   authenticateToken,
+  authorizeRoles("ADMIN"),
   getShiftHistory
 );
 

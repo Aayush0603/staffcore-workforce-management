@@ -2,6 +2,7 @@ import { Router } from "express";
 
 import {
   syncSqlServerAttendanceController,
+  agentSyncController,
 } from "../controllers/attendanceMachine.controller";
 
 import {
@@ -12,7 +13,22 @@ import {
   authorizeRoles,
 } from "../middleware/role.middleware";
 
+import {
+  authenticateAgentKey,
+} from "../middleware/agentAuth.middleware";
+
 const router = Router();
+
+/**
+ * Ingest raw punches from the local attendance agent.
+ *
+ * Machine-to-machine authentication via X-Agent-Key header.
+ */
+router.post(
+  "/agent-sync",
+  authenticateAgentKey,
+  agentSyncController
+);
 
 /**
  * Synchronize attendance from the

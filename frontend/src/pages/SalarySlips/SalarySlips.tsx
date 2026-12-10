@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   Box,
-  Paper,
   Table,
+  TableContainer,
   TableHead,
   TableRow,
   TableCell,
@@ -18,6 +18,7 @@ import {
   DialogContent,
   DialogActions,
   IconButton,
+  Alert,
 } from "@mui/material";
 
 import DownloadIcon from "@mui/icons-material/Download";
@@ -26,6 +27,10 @@ import CloseIcon from "@mui/icons-material/Close";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 
 import AdminLayout from "../../layouts/AdminLayout/AdminLayout";
+import { PageHeader } from "../../components/common/PageHeader";
+import { SectionCard } from "../../components/common/SectionCard";
+import { StatusChip } from "../../components/common/StatusChip";
+import { useAuth } from "../../context/AuthContext";
 import {
   getSalarySlips,
   downloadSalarySlip,
@@ -80,45 +85,20 @@ interface SalarySlip {
   full_name: string;
   designation: string;
   department?: string;
+  status?: string;
 }
-
 
 const getMonthName = (monthNum: number) => {
   const months = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   return months[monthNum] || "";
 };
 
-const glassmorphicStyle = {
-  p: 2.5,
-  borderRadius: 3,
-  backgroundColor: "rgba(255, 255, 255, 0.45)",
-  backdropFilter: "blur(12px)",
-  border: "1px solid rgba(255, 255, 255, 0.6)",
-  boxShadow: "0 4px 24px rgba(0,0,0,0.05)",
-};
-
-const tealButtonStyle = {
-  backgroundColor: "rgba(17, 94, 89, 0.85)",
-  backdropFilter: "blur(8px)",
-  border: "1px solid rgba(17, 94, 89, 0.3)",
-  color: "#ffffff",
-  borderRadius: 2,
-  px: 2.5,
-  py: 1.2,
-  fontSize: "0.85rem",
-  textTransform: "none",
-  fontWeight: 600,
-  boxShadow: "0 4px 12px rgba(17, 94, 89, 0.2)",
-  "&:hover": {
-    backgroundColor: "rgba(17, 94, 89, 0.95)",
-    borderColor: "rgba(17, 94, 89, 0.5)",
-    boxShadow: "0 6px 16px rgba(17, 94, 89, 0.3)",
-  },
-};
-
 const SalarySlips = () => {
+  const { user } = useAuth();
+
   const [salarySlips, setSalarySlips] = useState<SalarySlip[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [month, setMonth] = useState<number | "">("");
   const [year, setYear] = useState<number | "">("");
@@ -134,20 +114,45 @@ const payrollYears = Array.from(
   const [quickViewOpen, setQuickViewOpen] = useState(false);
 
   useEffect(() => {
-    fetchSalarySlips();
-  }, []);
+    if (!user) return;
+    let cancelled = false;
 
-  const fetchSalarySlips = async () => {
-    try {
-      const response = await getSalarySlips();
-      if (response.data && response.data.length > 0) {
-        setSalarySlips(response.data);
-      } else {
+    const loadSlips = async () => {
+      try {
+        const response = await getSalarySlips();
+        if (!cancelled) {
+          setSalarySlips(Array.isArray(response?.data) ? response.data : []);
+          setErrorMessage(null);
+        }
+      } catch (error) {
+        console.error("Failed to fetch salary slips:", error);
+        if (!cancelled) {
+          setSalarySlips([]);
+          setErrorMessage("Unable to load salary slips. Please try again later.");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
+    };
+
+    void loadSlips();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const handleDownloadSlip = async (id: number) => {
+    setErrorMessage(null);
+    try {
+      await downloadSalarySlip(id);
     } catch (error) {
-      console.error(error);
-    } finally {
-      setLoading(false);
+      console.error("Failed to download salary slip:", error);
+      setErrorMessage(
+        "Unable to download this salary slip. Only finalized slips can be downloaded."
+      );
     }
   };
 
@@ -168,30 +173,52 @@ const payrollYears = Array.from(
 
   return (
     <AdminLayout>
-      <Box sx={{ width: "100%", display: "flex", flexDirection: "column", pt: 1, pb: 4 }}>
-        
-        {/* Header Section */}
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 4, flexWrap: 'wrap', gap: 2 }}>
-          <Typography variant="h4" sx={{ fontWeight: 800, color: "#111827", letterSpacing: '-0.5px' }}>
-            Salary Slips
-          </Typography>
-          
-          <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
+      <Box sx={{ width: "100%", display: "flex", flexDirection: "column", pb: 4 }}>
+        <PageHeader
+          title="Salary Slips"
+          subtitle="Review employee salary slips and download monthly payroll reports"
+          actions={
+            <Button
+              variant="contained"
+              color="secondary"
+              startIcon={<DownloadIcon />}
+              onClick={async () => {
+                if (month === "" || year === "") {
+                  setErrorMessage("Please select both month and year to generate a report.");
+                  return;
+                }
+                setErrorMessage(null);
+                try {
+                  await downloadPayrollReport(Number(month), Number(year));
+                } catch (error) {
+                  console.error("Failed to generate payroll report:", error);
+                  setErrorMessage("Failed to generate payroll report. Please try again.");
+                }
+              }}
+            >
+              Generate Report
+            </Button>
+          }
+        />
+
+        {/* Filters */}
+        <SectionCard sx={{ mb: 3 }}>
+          <Box sx={{ display: "flex", gap: 1.5, alignItems: "center", flexWrap: "wrap" }}>
             <TextField
               placeholder="Search Employee by Name or ID"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               size="small"
               slotProps={{
-  input: {
-    startAdornment: (
-      <InputAdornment position="start">
-        <SearchIcon sx={{ color: "#9ca3af", fontSize: 20 }} />
-      </InputAdornment>
-    ),
-  },
-}}
-              sx={{ width: 280, backgroundColor: '#fff', borderRadius: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                input: {
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon sx={{ color: "text.secondary", fontSize: 20 }} />
+                    </InputAdornment>
+                  ),
+                },
+              }}
+              sx={{ width: { xs: "100%", sm: 280 } }}
             />
             <TextField
               select
@@ -199,15 +226,17 @@ const payrollYears = Array.from(
               onChange={(e) => setMonth(e.target.value === "" ? "" : Number(e.target.value))}
               size="small"
               slotProps={{
-  select: {
-    displayEmpty: true,
-  },
-}}
-              sx={{ width: 120, backgroundColor: '#fff', borderRadius: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                select: {
+                  displayEmpty: true,
+                },
+              }}
+              sx={{ width: { xs: "calc(50% - 6px)", sm: 140 } }}
             >
-              <MenuItem value="">Month</MenuItem>
-              {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
-                <MenuItem key={m} value={m}>{getMonthName(m)}</MenuItem>
+              <MenuItem value="">All Months</MenuItem>
+              {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                <MenuItem key={m} value={m}>
+                  {getMonthName(m)}
+                </MenuItem>
               ))}
             </TextField>
             <TextField
@@ -216,117 +245,127 @@ const payrollYears = Array.from(
               onChange={(e) => setYear(e.target.value === "" ? "" : Number(e.target.value))}
               size="small"
               slotProps={{
-  select: {
-    displayEmpty: true,
-  },
-}}
-              sx={{ width: 100, backgroundColor: '#fff', borderRadius: 2, '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                select: {
+                  displayEmpty: true,
+                },
+              }}
+              sx={{ width: { xs: "calc(50% - 6px)", sm: 120 } }}
             >
-              <MenuItem value="">Year</MenuItem>
+              <MenuItem value="">All Years</MenuItem>
               {payrollYears.map((y) => (
-  <MenuItem key={y} value={y}>
-    {y}
-  </MenuItem>
-))}
+                <MenuItem key={y} value={y}>
+                  {y}
+                </MenuItem>
+              ))}
             </TextField>
-            <Button
-  startIcon={<DownloadIcon />}
-  sx={tealButtonStyle}
-  onClick={async () => {
-    if (month === "" || year === "") {
-      alert("Please select both month and year.");
-      return;
-    }
-
-    try {
-      await downloadPayrollReport(
-        Number(month),
-        Number(year)
-      );
-    } catch (error) {
-      console.error(
-        "Failed to generate payroll report:",
-        error
-      );
-
-      alert(
-        "Failed to generate payroll report."
-      );
-    }
-  }}
->
-  Generate Report
-</Button>
+            {(searchTerm || month !== "" || year !== "") && (
+              <Button
+                variant="text"
+                onClick={() => {
+                  setSearchTerm("");
+                  setMonth("");
+                  setYear("");
+                }}
+              >
+                Clear Filters
+              </Button>
+            )}
           </Box>
-        </Box>
+        </SectionCard>
+
+        {errorMessage && (
+          <Alert
+            severity="error"
+            onClose={() => setErrorMessage(null)}
+            sx={{ mb: 2 }}
+          >
+            {errorMessage}
+          </Alert>
+        )}
 
         {/* Slips Table */}
-        <Paper elevation={0} sx={{ ...glassmorphicStyle, p: 0, overflow: 'hidden' }}>
+        <SectionCard noPadding>
           {loading ? (
             <Box sx={{ display: "flex", justifyContent: "center", py: 8 }}>
-              <CircularProgress sx={{ color: '#115e59' }} />
+              <CircularProgress color="primary" />
             </Box>
           ) : (
-            <Table>
-              <TableHead>
-                <TableRow sx={{ backgroundColor: 'rgba(249, 250, 251, 0.5)' }}>
-                  <TableCell sx={{ fontWeight: 600, color: '#4b5563', py: 2 }}>Employee ID</TableCell>
-                  <TableCell sx={{ fontWeight: 600, color: '#4b5563', py: 2 }}>Employee Name</TableCell>
-                  <TableCell sx={{ fontWeight: 600, color: '#4b5563', py: 2 }}>Department</TableCell>
-                  <TableCell sx={{ fontWeight: 600, color: '#4b5563', py: 2 }}>Designation</TableCell>
-                  <TableCell sx={{ fontWeight: 600, color: '#4b5563', py: 2 }}>Month</TableCell>
-                  <TableCell sx={{ fontWeight: 600, color: '#4b5563', py: 2 }}>Net Salary</TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600, color: '#4b5563', py: 2 }}>Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {filteredSalarySlips.length === 0 ? (
+            <TableContainer sx={{ overflowX: "auto" }}>
+              <Table sx={{ minWidth: 800 }}>
+                <TableHead>
                   <TableRow>
-                    <TableCell colSpan={7} align="center" sx={{ py: 6, color: '#6b7280' }}>
-                      No salary slips found
-                    </TableCell>
+                    <TableCell>Employee ID</TableCell>
+                    <TableCell>Employee Name</TableCell>
+                    <TableCell>Department</TableCell>
+                    <TableCell>Designation</TableCell>
+                    <TableCell>Period</TableCell>
+                    <TableCell>Status</TableCell>
+                    <TableCell>Net Salary</TableCell>
+                    <TableCell align="right">Actions</TableCell>
                   </TableRow>
-                ) : (
-                  filteredSalarySlips.map((slip, index) => (
-                    <TableRow 
-                      key={slip.id} 
-                      hover
-                      sx={{ 
-                        backgroundColor: index % 2 === 0 ? 'transparent' : 'rgba(249, 250, 251, 0.5)',
-                        '&:last-child td, &:last-child th': { border: 0 },
-                        cursor: 'pointer'
-                      }}
-                      onClick={() => handleQuickView(slip)}
-                    >
-                      <TableCell sx={{ py: 1.5, color: '#374151', fontWeight: 500 }}>{slip.employee_code}</TableCell>
-                      <TableCell sx={{ py: 1.5, color: '#111827', fontWeight: 600 }}>{slip.full_name}</TableCell>
-                      <TableCell sx={{ py: 1.5, color: '#4b5563' }}>{slip.department || "Not assigned"}</TableCell>
-                      <TableCell sx={{ py: 1.5, color: '#4b5563' }}>{slip.designation}</TableCell>
-                      <TableCell sx={{ py: 1.5, color: '#4b5563' }}>{getMonthName(slip.payroll_month)} {slip.payroll_year}</TableCell>
-                      <TableCell sx={{ py: 1.5, fontWeight: 700, color: '#111827' }}>
-                       ₹
-{Number(slip.net_salary || 0).toLocaleString("en-IN", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-})}
-                      </TableCell>
-                      <TableCell align="right" sx={{ py: 1.5 }}>
-                        <Button
-                          size="small"
-                          startIcon={<VisibilityIcon />}
-                          onClick={(e) => { e.stopPropagation(); handleQuickView(slip); }}
-                          sx={{ textTransform: 'none', color: '#115e59', fontWeight: 600 }}
-                        >
-                          Quick View
-                        </Button>
+                </TableHead>
+                <TableBody>
+                  {filteredSalarySlips.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={8} align="center" sx={{ py: 6, color: "text.secondary" }}>
+                        No salary slips found
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+                  ) : (
+                    filteredSalarySlips.map((slip, index) => (
+                      <TableRow
+                        key={slip.id}
+                        hover
+                        sx={{
+                          backgroundColor: index % 2 === 0 ? "#FFFFFF" : "#F8FAFC",
+                          "&:last-child td, &:last-child th": { border: 0 },
+                          cursor: "pointer",
+                        }}
+                        onClick={() => handleQuickView(slip)}
+                      >
+                        <TableCell sx={{ fontWeight: 500 }}>{slip.employee_code}</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>{slip.full_name}</TableCell>
+                        <TableCell sx={{ color: "text.secondary" }}>
+                          {slip.department || "Not assigned"}
+                        </TableCell>
+                        <TableCell sx={{ color: "text.secondary" }}>{slip.designation}</TableCell>
+                        <TableCell sx={{ color: "text.secondary", whiteSpace: "nowrap" }}>
+                          {getMonthName(slip.payroll_month)} {slip.payroll_year}
+                        </TableCell>
+                        <TableCell>
+                          <StatusChip
+                            label={slip.status === "GENERATED" ? "Draft" : "Finalized"}
+                            tone={slip.status === "GENERATED" ? "warning" : "success"}
+                          />
+                        </TableCell>
+                        <TableCell sx={{ fontWeight: 700, color: "#123B50", whiteSpace: "nowrap" }}>
+                          ₹
+                          {Number(slip.net_salary || 0).toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </TableCell>
+                        <TableCell align="right">
+                          <Button
+                            size="small"
+                            startIcon={<VisibilityIcon />}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleQuickView(slip);
+                            }}
+                            sx={{ color: "#087F75", fontWeight: 600 }}
+                          >
+                            Quick View
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
           )}
-        </Paper>
+        </SectionCard>
 
       </Box>
 
@@ -1021,15 +1060,11 @@ const payrollYears = Array.from(
       <Button
         fullWidth
         variant="contained"
+        color="secondary"
         startIcon={<DownloadIcon />}
-        sx={{
-          ...tealButtonStyle,
-          width: "100%",
-          py: 1.5,
-          fontSize: "1rem",
-        }}
+        sx={{ py: 1.25 }}
         onClick={() => {
-          downloadSalarySlip(selectedSlip.id);
+          void handleDownloadSlip(selectedSlip.id);
         }}
       >
         Download PDF

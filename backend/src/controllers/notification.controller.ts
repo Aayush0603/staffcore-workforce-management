@@ -1,11 +1,27 @@
-import { Request, Response } from "express";
+import { Response } from "express";
 import pool from "../config/db";
+import type { AuthRequest } from "../middleware/auth.middleware";
 
 export const getNotifications = async (
-  req: Request,
+  req: AuthRequest,
   res: Response
 ): Promise<void> => {
   try {
+    if (!req.user) {
+      res.status(401).json({
+        success: false,
+        message: "Unauthorized",
+      });
+      return;
+    }
+
+    if (req.user.role !== "ADMIN") {
+      res.status(403).json({
+        success: false,
+        message: "Forbidden",
+      });
+      return;
+    }
     /*
      * ---------------------------------------------------------
      * MISSING CHECKOUT NOTIFICATIONS

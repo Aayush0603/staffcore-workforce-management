@@ -8,6 +8,9 @@ import {
 
 import {
   uploadJoiningLetter,
+  uploadOrganizationFile,
+  downloadJoiningLetter,
+  downloadOrganizationSignature,
 } from "../controllers/upload.controller";
 
 import {
@@ -18,9 +21,7 @@ import {
   organizationUpload,
 } from "../middleware/organizationUpload.middleware";
 
-import {
-  uploadOrganizationFile,
-} from "../controllers/upload.controller";
+import { authorizeRoles } from "../middleware/role.middleware";
 
 const router =
   Router();
@@ -28,17 +29,31 @@ const router =
 router.post(
   "/joining-letter",
   authenticateToken,
-  upload.single(
-    "file"
-  ),
-  uploadJoiningLetter
+  authorizeRoles("ADMIN"),
+  upload.single("file"),
+  uploadJoiningLetter,
 );
 
 router.post(
   "/organization/:type",
   authenticateToken,
+  authorizeRoles("ADMIN"),
   organizationUpload.single("file"),
-  uploadOrganizationFile
+  uploadOrganizationFile,
+);
+
+router.get(
+  "/joining-letter/:filename",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  downloadJoiningLetter,
+);
+
+router.get(
+  "/organization/signature/:filename",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  downloadOrganizationSignature,
 );
 
 export default router;

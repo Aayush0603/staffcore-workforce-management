@@ -1,12 +1,43 @@
 import { Request, Response } from "express";
 import pool from "../config/db";
+import { calculatePayroll } from "../services/payrollCalculation.service";
+import { AuthRequest } from "../middleware/auth.middleware";
+import { insertAuditLogInTransaction } from "../services/audit.service";
+
+const isSystemicTransactionError = (error: any): boolean => {
+  const code = error?.code;
+  if (
+    typeof code === "string" &&
+    (code === "25P02" ||
+      code.startsWith("08") ||
+      code.startsWith("57P"))
+  ) {
+    return true;
+  }
+  const msg = String(error?.message || "");
+  return (
+    msg.includes("Connection terminated") ||
+    msg.includes("Client has encountered a connection error") ||
+    msg.includes("ECONNRESET") ||
+    msg.includes("ECONNREFUSED")
+  );
+};
 
 export const generatePayroll = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
-    const { month, year } = req.body;
+    const adminUserId = (req as AuthRequest).user?.id;
+    if (!adminUserId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+      return;
+    }
+
+    const { month, year, cutoff_date, cutoffDate } = req.body;
 
     const payrollMonth = Number(month);
     const payrollYear = Number(year);
@@ -24,65 +55,154 @@ export const generatePayroll = async (
       return;
     }
 
+    const currentDateParts =
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+      }).formatToParts(new Date());
+
+    const currentYear = Number(
+      currentDateParts.find(
+        (part) => part.type === "year"
+      )?.value
+    );
+
+    const currentMonth = Number(
+      currentDateParts.find(
+        (part) => part.type === "month"
+      )?.value
+    );
+
+    const currentDay = Number(
+      currentDateParts.find(
+        (part) => part.type === "day"
+      )?.value
+    );
+
     /*
- * Payroll can only be generated for a
- * completed payroll month.
- *
- * Example:
- * If the current month is August 2026:
- * - June 2026  -> allowed
- * - July 2026  -> allowed
- * - August 2026 -> not allowed
- * - September 2026 -> not allowed
- *
- * India time is used because the hospital operates
- * in the Indian timezone.
- */
-const currentDateParts =
-  new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-  }).formatToParts(new Date());
+     * 1. Future months are never allowed.
+     */
+    if (
+      payrollYear > currentYear ||
+      (payrollYear === currentYear && payrollMonth > currentMonth)
+    ) {
+      res.status(400).json({
+        success: false,
+        message:
+          "Cannot generate payroll for a future month.",
+      });
+      return;
+    }
 
-const currentYear = Number(
-  currentDateParts.find(
-    (part) => part.type === "year"
-  )?.value
-);
+    const isCurrentMonth =
+      payrollYear === currentYear && payrollMonth === currentMonth;
+    const isHistoricalMonth =
+      payrollYear < currentYear ||
+      (payrollYear === currentYear && payrollMonth < currentMonth);
 
-const currentMonth = Number(
-  currentDateParts.find(
-    (part) => part.type === "month"
-  )?.value
-);
+    const cutoffInput = cutoff_date || cutoffDate;
 
-/*
- * Compare the selected payroll period with
- * the current month.
- *
- * Current month and future months are not
- * considered completed yet.
- */
-if (
-  payrollYear > currentYear ||
-  (
-    payrollYear === currentYear &&
-    payrollMonth >= currentMonth
-  )
-) {
-  res.status(400).json({
-    success: false,
-    message:
-      "Payroll can only be generated after the selected month has ended.",
-  });
-  return;
-}
+    /*
+     * 2. Completed historical months must use their full calendar period.
+     * Cutoff dates are not permitted for historical months.
+     */
+    if (isHistoricalMonth && cutoffInput) {
+      res.status(400).json({
+        success: false,
+        message:
+          "Cutoff date cannot be applied to completed historical payroll months.",
+      });
+      return;
+    }
+
+    /*
+     * 3. Current month requires a cutoff date.
+     */
+    if (isCurrentMonth && !cutoffInput) {
+      res.status(400).json({
+        success: false,
+        message:
+          "Generating payroll for the ongoing month requires an explicit cutoff_date.",
+      });
+      return;
+    }
+
+    /*
+     * 4. Deterministic cutoff date validation in Asia/Kolkata timezone.
+     */
+    let selectedCutoffDate: Date | null = null;
+    let cutoffDateString: string | null = null;
+
+    if (cutoffInput) {
+      let cYear: number;
+      let cMonth: number;
+      let cDay: number;
+
+      if (typeof cutoffInput === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cutoffInput.trim())) {
+        const parts = cutoffInput.trim().split("-").map(Number);
+        cYear = parts[0];
+        cMonth = parts[1];
+        cDay = parts[2];
+      } else {
+        const parsed = new Date(cutoffInput);
+        if (isNaN(parsed.getTime())) {
+          res.status(400).json({
+            success: false,
+            message: "Invalid cutoff date format",
+          });
+          return;
+        }
+        const cutoffParts = new Intl.DateTimeFormat("en-US", {
+          timeZone: "Asia/Kolkata",
+          year: "numeric",
+          month: "numeric",
+          day: "numeric",
+        }).formatToParts(parsed);
+
+        cYear = Number(cutoffParts.find((p) => p.type === "year")?.value);
+        cMonth = Number(cutoffParts.find((p) => p.type === "month")?.value);
+        cDay = Number(cutoffParts.find((p) => p.type === "day")?.value);
+      }
+
+      const maxDaysInPayrollMonth = new Date(
+        Date.UTC(payrollYear, payrollMonth, 0)
+      ).getUTCDate();
+
+      if (
+        cYear !== payrollYear ||
+        cMonth !== payrollMonth ||
+        cDay < 1 ||
+        cDay > maxDaysInPayrollMonth
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Cutoff date must be within the selected payroll month and year",
+        });
+        return;
+      }
+
+      if (
+        cYear === currentYear &&
+        cMonth === currentMonth &&
+        cDay > currentDay
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Cutoff date cannot be later than current hospital-local date",
+        });
+        return;
+      }
+
+      cutoffDateString = `${cYear}-${String(cMonth).padStart(2, "0")}-${String(cDay).padStart(2, "0")}`;
+      selectedCutoffDate = new Date(cYear, cMonth - 1, cDay);
+    }
 
     /*
      * Calculate the calendar boundaries of the
      * selected payroll month.
+     * The denominator for salary proration remains the full calendar month days.
      */
     const firstDayOfMonth = new Date(
       payrollYear,
@@ -98,6 +218,10 @@ if (
 
     const daysInMonth =
       lastDayOfMonth.getDate();
+
+    const periodStartDateString = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-01`;
+    const periodEndDate = selectedCutoffDate || lastDayOfMonth;
+    const periodEndDateString = cutoffDateString || `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
 
 
 
@@ -130,48 +254,64 @@ if (
       reason: string;
     }[] = [];
 
-    for (const employee of employees) {
+    const client = await pool.connect();
+    let outerTransactionStarted = false;
 
+    try {
+      await client.query("BEGIN");
+      outerTransactionStarted = true;
 
+      for (let i = 0; i < employees.length; i++) {
+        const employee = employees[i];
+        const savepointName = `sp_emp_${i}`;
+        let savepointActive = false;
 
-      /*
- * Prevent duplicate payroll for this employee
- * and payroll period.
- *
- * Payroll generation is employee-specific.
- * Other employees may still need payroll generated
- * for the same month.
- */
-const existingEmployeePayroll =
-  await pool.query(
-    `
-    SELECT id
-    FROM payroll
-    WHERE employee_id = $1
-    AND payroll_month = $2
-    AND payroll_year = $3
-    LIMIT 1
-    `,
-    [
-      employee.id,
-      payrollMonth,
-      payrollYear,
-    ]
-  );
+        try {
+          await client.query(`SAVEPOINT ${savepointName}`);
+          savepointActive = true;
 
-if (existingEmployeePayroll.rows.length > 0) {
-  skippedEmployees.push({
-    employee_id: employee.id,
-    employee_code:
-      employee.employee_code,
-    full_name:
-      employee.full_name,
-    reason:
-      "Payroll already generated for this employee and month",
-  });
+          /*
+           * Serialize payroll generation per employee and period using transactional advisory lock.
+           * Same lock-key convention as updatePayrollForEmployee, adjustments, and finalizePayroll:
+           * key1 = employee.id, key2 = payrollYear * 100 + payrollMonth
+           */
+          const lockPeriod = payrollYear * 100 + payrollMonth;
+          await client.query(
+            "SELECT pg_advisory_xact_lock($1, $2)",
+            [employee.id, lockPeriod]
+          );
 
-  continue;
-}
+          /*
+           * Prevent duplicate payroll for this employee and period under row lock.
+           */
+          const existingEmployeePayroll = await client.query(
+            `
+            SELECT id, status
+            FROM payroll
+            WHERE employee_id = $1
+              AND payroll_month = $2
+              AND payroll_year = $3
+            FOR UPDATE
+            `,
+            [employee.id, payrollMonth, payrollYear]
+          );
+
+          if (existingEmployeePayroll.rows.length > 0) {
+            await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+            await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+            savepointActive = false;
+            const existingStatus = existingEmployeePayroll.rows[0].status;
+            skippedEmployees.push({
+              employee_id: employee.id,
+              employee_code: employee.employee_code,
+              full_name: employee.full_name,
+              reason:
+                existingStatus === "FINALIZED"
+                  ? "Payroll is already finalized for this employee and month"
+                  : "Payroll already generated for this employee and month",
+            });
+            continue;
+          }
 
       /*
        * ----------------------------------------------------
@@ -191,20 +331,24 @@ if (existingEmployeePayroll.rows.length > 0) {
 
       /*
        * If the employee joined after the end of
-       * the payroll month, they are not eligible.
+       * the payroll attendance period, they are not eligible for this run.
        */
       if (
         joiningDate &&
-        joiningDate > lastDayOfMonth
+        joiningDate > periodEndDate
       ) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+        savepointActive = false;
         skippedEmployees.push({
           employee_id: employee.id,
           employee_code:
             employee.employee_code,
           full_name:
             employee.full_name,
-          reason:
-            "Employee joined after the selected payroll month",
+          reason: selectedCutoffDate
+            ? "Employee joined after the selected cutoff date"
+            : "Employee joined after the selected payroll month",
         });
 
         continue;
@@ -218,6 +362,9 @@ if (existingEmployeePayroll.rows.length > 0) {
         leavingDate &&
         leavingDate < firstDayOfMonth
       ) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+        savepointActive = false;
         skippedEmployees.push({
           employee_id: employee.id,
           employee_code:
@@ -242,12 +389,13 @@ if (existingEmployeePayroll.rows.length > 0) {
 
       /*
        * Effective employment end date.
+       * Attendance end is the earlier of the employee leaving date and the period cutoff.
        */
-      const employmentEnd =
+      const attendanceEnd =
         leavingDate &&
-        leavingDate < lastDayOfMonth
+        leavingDate < periodEndDate
           ? leavingDate
-          : lastDayOfMonth;
+          : periodEndDate;
 
       /*
        * Number of calendar days during which
@@ -256,13 +404,16 @@ if (existingEmployeePayroll.rows.length > 0) {
       const eligibleDays =
         Math.floor(
           (
-            employmentEnd.getTime() -
+            attendanceEnd.getTime() -
             employmentStart.getTime()
           ) /
           (1000 * 60 * 60 * 24)
         ) + 1;
 
       if (eligibleDays <= 0) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+        savepointActive = false;
         skippedEmployees.push({
           employee_id: employee.id,
           employee_code:
@@ -282,37 +433,31 @@ if (existingEmployeePayroll.rows.length > 0) {
        * ----------------------------------------------------
        *
        * Latest salary structure effective on or before
-       * the end of the selected payroll month.
+       * the period end date (cutoff date for current month,
+       * calendar month-end for completed historical months).
        */
       const salaryResult =
-        await pool.query(
+        await client.query(
           `
           SELECT *
           FROM salary_structures
           WHERE employee_id = $1
-          AND effective_from <=
-          (
-            MAKE_DATE(
-              $2::int,
-              $3::int,
-              1
-            )
-            + INTERVAL '1 month'
-            - INTERVAL '1 day'
-          )
+          AND effective_from <= $2::date
           ORDER BY effective_from DESC
           LIMIT 1
           `,
           [
             employee.id,
-            payrollYear,
-            payrollMonth,
+            periodEndDateString,
           ]
         );
 
       if (
         salaryResult.rows.length === 0
       ) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+        savepointActive = false;
         skippedEmployees.push({
           employee_id: employee.id,
           employee_code:
@@ -335,7 +480,7 @@ if (existingEmployeePayroll.rows.length > 0) {
        * ----------------------------------------------------
        */
       const adjustmentResult =
-        await pool.query(
+        await client.query(
           `
           SELECT *
           FROM payroll_adjustments
@@ -367,7 +512,7 @@ if (existingEmployeePayroll.rows.length > 0) {
        * MISSING_CHECKOUT are not payable days.
        */
       const attendanceResult =
-        await pool.query(
+        await client.query(
           `
           SELECT
 
@@ -418,19 +563,13 @@ if (existingEmployeePayroll.rows.length > 0) {
           [
             employee.id,
 
-            `${payrollYear}-${String(
-              payrollMonth
-            ).padStart(2, "0")}-01`,
+            periodStartDateString,
 
-            `${payrollYear}-${String(
-              payrollMonth
-            ).padStart(2, "0")}-${String(
-              daysInMonth
-            ).padStart(2, "0")}`,
+            periodEndDateString,
 
             employmentStart,
 
-            employmentEnd,
+            attendanceEnd,
           ]
         );
 
@@ -479,6 +618,9 @@ if (existingEmployeePayroll.rows.length > 0) {
        * or paid leave in the period.
        */
       if (payableDays <= 0) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+        savepointActive = false;
         skippedEmployees.push({
           employee_id: employee.id,
           employee_code:
@@ -528,120 +670,8 @@ if (existingEmployeePayroll.rows.length > 0) {
         );
 
       /*
-       * Gross monthly salary.
-       */
-      const grossSalary =
-        basic +
-        hra +
-        otherAllowance;
-
-      /*
        * ----------------------------------------------------
-       * 8. Regular salary proration
-       * ----------------------------------------------------
-       *
-       * Salary is earned only for payable days.
-       *
-       * The employee's joining/leaving period has
-       * already restricted the attendance period.
-       */
-      const oneDaySalary =
-        grossSalary /
-        daysInMonth;
-
-      const earnedSalary =
-        oneDaySalary *
-        payableDays;
-
-      /*
-       * Individual earned components.
-       */
-      const oneDayBasic =
-        basic /
-        daysInMonth;
-
-      const oneDayHra =
-        hra /
-        daysInMonth;
-
-      const oneDayAllowance =
-        otherAllowance /
-        daysInMonth;
-
-      const earnedBasic =
-        Number(
-          (
-            oneDayBasic *
-            payableDays
-          ).toFixed(2)
-        );
-
-      const earnedHra =
-        Number(
-          (
-            oneDayHra *
-            payableDays
-          ).toFixed(2)
-        );
-
-      const earnedAllowance =
-        Number(
-          (
-            oneDayAllowance *
-            payableDays
-          ).toFixed(2)
-        );
-
-      /*
-       * ----------------------------------------------------
-       * 9. Automatic overtime rate
-       * ----------------------------------------------------
-       *
-       * Gross monthly salary
-       * ÷ calendar days in month
-       * ÷ 8 hours
-       *
-       * The salary_structure.overtime_rate field
-       * is intentionally NOT used.
-       */
-      const hourlyRate =
-        grossSalary /
-        daysInMonth /
-        8;
-
-      /*
-       * Overtime pay.
-       */
-      const systemOvertime =
-        Number(
-          (
-            overtimeHours *
-            hourlyRate
-          ).toFixed(2)
-        );
-
-      /*
-       * ----------------------------------------------------
-       * 10. Late-minute deduction
-       * ----------------------------------------------------
-       *
-       * fine_minutes represents the total number
-       * of minutes the employee was late.
-       *
-       * Convert those minutes into hours and multiply
-       * by the normal hourly salary rate.
-       */
-      const systemFine =
-        Number(
-          (
-            hourlyRate *
-            (fineMinutes / 60)
-          ).toFixed(2)
-        );
-
-      /*
-       * ----------------------------------------------------
-       * 11. Payroll adjustments
+       * 8. Payroll adjustments and deductions
        * ----------------------------------------------------
        */
       const electricityBill =
@@ -664,9 +694,6 @@ if (existingEmployeePayroll.rows.length > 0) {
           adjustment.special_allowance || 0
         );
 
-      /*
-       * Salary structure deductions.
-       */
       const lic =
         Number(
           salary.lic || 0
@@ -689,53 +716,35 @@ if (existingEmployeePayroll.rows.length > 0) {
 
       /*
        * ----------------------------------------------------
-       * 12. Earnings
+       * 9. Pure payroll calculation
        * ----------------------------------------------------
        */
-      const totalEarnings =
-        earnedSalary +
-        systemOvertime +
-        bonus +
-        specialAllowance;
+      const calcResult = calculatePayroll({
+        daysInMonth,
+        presentDays,
+        halfDays,
+        paidLeaves,
+        fineMinutes,
+        overtimeHours,
+        basic,
+        hra,
+        otherAllowance,
+        bonus,
+        specialAllowance,
+        electricityBill,
+        lic,
+        pf,
+        advanceAmount,
+        pt,
+        salaryDeduction,
+      });
 
       /*
        * ----------------------------------------------------
-       * 13. Deductions
+       * 10. Insert payroll
        * ----------------------------------------------------
        */
-      const totalDeductions =
-        electricityBill +
-        lic +
-        pf +
-        advanceAmount +
-        pt +
-        systemFine +
-        salaryDeduction;
-
-      /*
-       * ----------------------------------------------------
-       * 14. Net salary
-       * ----------------------------------------------------
-       */
-      const netPayAmount =
-        totalEarnings -
-        totalDeductions;
-
-      const minusHra = 0;
-
-      const plusOtDifference = 0;
-
-      const netSalary =
-        netPayAmount -
-        minusHra +
-        plusOtDifference;
-
-      /*
-       * ----------------------------------------------------
-       * 15. Insert payroll
-       * ----------------------------------------------------
-       */
-      await pool.query(
+      await client.query(
         `
         INSERT INTO payroll
         (
@@ -787,107 +796,95 @@ if (existingEmployeePayroll.rows.length > 0) {
           employee.id,
           payrollMonth,
           payrollYear,
-          Number(
-            grossSalary.toFixed(2)
-          ),
-          Number(
-            payableDays.toFixed(2)
-          ),
+          calcResult.grossSalary,
+          calcResult.payableDays,
 
-          presentDays,
-          halfDays,
-          paidLeaves,
-          fineMinutes,
+          calcResult.presentDays,
+          calcResult.halfDays,
+          calcResult.paidLeaves,
+          calcResult.fineMinutes,
 
-          Number(
-            overtimeHours.toFixed(2)
-          ),
+          calcResult.overtimeHours,
 
-          Number(
-            basic.toFixed(2)
-          ),
+          calcResult.basic,
 
-          Number(
-            hra.toFixed(2)
-          ),
+          calcResult.hra,
 
-          Number(
-            otherAllowance.toFixed(2)
-          ),
+          calcResult.otherAllowance,
 
-          systemOvertime,
+          calcResult.systemOvertime,
 
-          Number(
-            bonus.toFixed(2)
-          ),
+          calcResult.bonus,
 
-          Number(
-            specialAllowance.toFixed(2)
-          ),
+          calcResult.specialAllowance,
 
-          Number(
-            electricityBill.toFixed(2)
-          ),
+          calcResult.electricityBill,
 
-          Number(
-            lic.toFixed(2)
-          ),
+          calcResult.lic,
 
-          Number(
-            pf.toFixed(2)
-          ),
+          calcResult.pf,
 
-          Number(
-            advanceAmount.toFixed(2)
-          ),
+          calcResult.advanceAmount,
 
-          Number(
-            pt.toFixed(2)
-          ),
+          calcResult.pt,
 
-          systemFine,
+          calcResult.systemFine,
 
-          Number(
-            salaryDeduction.toFixed(2)
-          ),
+          calcResult.salaryDeduction,
 
-          Number(
-            totalEarnings.toFixed(2)
-          ),
+          calcResult.totalEarnings,
 
-          Number(
-            totalDeductions.toFixed(2)
-          ),
+          calcResult.totalDeductions,
 
-          Number(
-            netPayAmount.toFixed(2)
-          ),
+          calcResult.netPayAmount,
 
-          minusHra,
+          calcResult.minusHra,
 
-          plusOtDifference,
+          calcResult.plusOtDifference,
 
-          Number(
-            netSalary.toFixed(2)
-          ),
+          calcResult.netSalary,
 
-          earnedBasic,
+          calcResult.earnedBasic,
 
-          earnedHra,
+          calcResult.earnedHra,
 
-          earnedAllowance,
+          calcResult.earnedAllowance,
         ]
       );
 
+      await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+      savepointActive = false;
       generatedCount++;
+    } catch (employeeError: any) {
+      if (isSystemicTransactionError(employeeError)) {
+        throw employeeError;
+      }
+      if (savepointActive) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+        savepointActive = false;
+      }
+      console.error(
+        `Error generating payroll for employee ${employee.id} (${employee.employee_code}):`,
+        employeeError
+      );
+      skippedEmployees.push({
+        employee_id: employee.id,
+        employee_code: employee.employee_code,
+        full_name: employee.full_name,
+        reason: employeeError?.message || "Internal error generating payroll for employee",
+      });
     }
+  }
 
     /*
      * ----------------------------------------------------
-     * 16. Final response
+     * 16. Final response & summary audit
      * ----------------------------------------------------
      */
     if (generatedCount === 0) {
+      await client.query("ROLLBACK");
+      outerTransactionStarted = false;
       res.status(400).json({
         success: false,
         message:
@@ -896,6 +893,22 @@ if (existingEmployeePayroll.rows.length > 0) {
       });
       return;
     }
+
+    await insertAuditLogInTransaction(client, {
+      userId: adminUserId,
+      action: "GENERATE",
+      module: "PAYROLL",
+      recordId: null,
+      details: {
+        payroll_month: payrollMonth,
+        payroll_year: payrollYear,
+        generated_count: generatedCount,
+        skipped_count: skippedEmployees.length,
+      },
+    });
+
+    await client.query("COMMIT");
+    outerTransactionStarted = false;
 
     res.status(201).json({
       success: true,
@@ -906,6 +919,16 @@ if (existingEmployeePayroll.rows.length > 0) {
         skippedEmployees.length,
       skippedEmployees,
     });
+    } catch (outerError) {
+      if (outerTransactionStarted) {
+        await client.query("ROLLBACK").catch((rollbackErr) => {
+          console.error("Outer payroll generation rollback error:", rollbackErr);
+        });
+      }
+      throw outerError;
+    } finally {
+      client.release();
+    }
 
   } catch (error: any) {
     console.error(
@@ -929,150 +952,164 @@ if (existingEmployeePayroll.rows.length > 0) {
  *
  * This endpoint intentionally does not recalculate
  * attendance. It recalculates the existing payroll
- * record using the latest adjustment values.
+ * record using the latest adjustment values and the
+ * shared pure calculation service.
  */
 export const updatePayrollForEmployee = async (
   req: Request,
   res: Response
 ): Promise<void> => {
+  const adminUserId = (req as AuthRequest).user?.id;
+  if (!adminUserId) {
+    res.status(401).json({
+      success: false,
+      message: "Authentication required",
+    });
+    return;
+  }
+
+  const {
+    employee_id,
+    month,
+    year,
+  } = req.body;
+
+  const employeeId = Number(employee_id);
+  const payrollMonth = Number(month);
+  const payrollYear = Number(year);
+
+  if (
+    !Number.isInteger(employeeId) ||
+    employeeId <= 0 ||
+    !Number.isInteger(payrollMonth) ||
+    payrollMonth < 1 ||
+    payrollMonth > 12 ||
+    !Number.isInteger(payrollYear)
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "Invalid employee ID, month, or year",
+    });
+    return;
+  }
+
+  const client = await pool.connect();
+  let transactionStarted = false;
+
   try {
-    const {
-      employee_id,
-      month,
-      year,
-    } = req.body;
+    await client.query("BEGIN");
+    transactionStarted = true;
 
-    const payrollResult =
-      await pool.query(
-        `
-        SELECT *
-        FROM payroll
-        WHERE employee_id = $1
-        AND payroll_month = $2
-        AND payroll_year = $3
-        LIMIT 1
-        `,
-        [
-          employee_id,
-          month,
-          year,
-        ]
-      );
+    /*
+     * Transaction-scoped PostgreSQL advisory lock based on employee ID,
+     * payroll year and month to serialize recalculations for the same target record.
+     */
+    const lockPeriod = payrollYear * 100 + payrollMonth;
+    await client.query(
+      "SELECT pg_advisory_xact_lock($1, $2)",
+      [employeeId, lockPeriod]
+    );
 
-    if (
-      payrollResult.rows.length === 0
-    ) {
+    /*
+     * Load existing payroll record with row-level lock.
+     */
+    const payrollResult = await client.query(
+      `
+      SELECT *
+      FROM payroll
+      WHERE employee_id = $1
+      AND payroll_month = $2
+      AND payroll_year = $3
+      FOR UPDATE
+      `,
+      [
+        employeeId,
+        payrollMonth,
+        payrollYear,
+      ]
+    );
+
+    if (payrollResult.rows.length === 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
       res.status(404).json({
         success: false,
-        message:
-          "Payroll record not found",
+        message: "Payroll record not found",
       });
       return;
     }
 
-    const payroll =
-      payrollResult.rows[0];
+    const payroll = payrollResult.rows[0];
 
-    const adjustmentResult =
-      await pool.query(
-        `
-        SELECT *
-        FROM payroll_adjustments
-        WHERE employee_id = $1
-        AND payroll_month = $2
-        AND payroll_year = $3
-        ORDER BY id DESC
-        LIMIT 1
-        `,
-        [
-          employee_id,
-          month,
-          year,
-        ]
-      );
-
-    const adjustment =
-      adjustmentResult.rows[0] || {};
-
-    const bonus =
-      Number(
-        adjustment.bonus || 0
-      );
-
-    const specialAllowance =
-      Number(
-        adjustment.special_allowance || 0
-      );
-
-    const electricityBill =
-      Number(
-        adjustment.electricity_bill || 0
-      );
-
-    const advanceAmount =
-      Number(
-        adjustment.advance_amount || 0
-      );
+    if (payroll.status === "FINALIZED") {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(409).json({
+        success: false,
+        message: "Cannot recalculate payroll: Payroll record is already finalized.",
+      });
+      return;
+    }
 
     /*
-     * Remove the old adjustment amounts from
-     * the stored totals and replace them with
-     * the latest adjustment amounts.
+     * Lock and retrieve the latest payroll adjustment row when one exists.
      */
-    const totalEarnings =
-      (
-        Number(
-          payroll.total_earnings || 0
-        )
-        -
-        Number(
-          payroll.bonus || 0
-        )
-        -
-        Number(
-          payroll.special_allowance || 0
-        )
-      )
-      +
-      bonus
-      +
-      specialAllowance;
+    const adjustmentResult = await client.query(
+      `
+      SELECT *
+      FROM payroll_adjustments
+      WHERE employee_id = $1
+      AND payroll_month = $2
+      AND payroll_year = $3
+      ORDER BY id DESC
+      LIMIT 1
+      FOR UPDATE
+      `,
+      [
+        employeeId,
+        payrollMonth,
+        payrollYear,
+      ]
+    );
 
-    const totalDeductions =
-      (
-        Number(
-          payroll.total_deductions || 0
-        )
-        -
-        Number(
-          payroll.electricity_bill || 0
-        )
-        -
-        Number(
-          payroll.advance_amount || 0
-        )
-      )
-      +
-      electricityBill
-      +
-      advanceAmount;
+    const adjustment = adjustmentResult.rows[0] || {};
 
-    const netPayAmount =
-      totalEarnings -
-      totalDeductions;
+    const bonus = Number(adjustment.bonus || 0);
+    const specialAllowance = Number(adjustment.special_allowance || 0);
+    const electricityBill = Number(adjustment.electricity_bill || 0);
+    const advanceAmount = Number(adjustment.advance_amount || 0);
 
-    const netSalary =
-      netPayAmount
-      -
-      Number(
-        payroll.minus_hra || 0
-      )
-      +
-      Number(
-        payroll.plus_ot_difference || 0
-      );
+    const daysInMonth = new Date(
+      Date.UTC(payrollYear, payrollMonth, 0)
+    ).getUTCDate();
 
-    await pool.query(
+    /*
+     * Recalculate using pure domain calculation engine, preserving frozen
+     * payroll attendance and salary components.
+     */
+    const calcResult = calculatePayroll({
+      daysInMonth,
+      presentDays: Number(payroll.present_days || 0),
+      halfDays: Number(payroll.half_days || 0),
+      paidLeaves: Number(payroll.paid_leaves || 0),
+      fineMinutes: Number(payroll.fine_minutes || 0),
+      overtimeHours: Number(payroll.overtime_hours || 0),
+      basic: Number(payroll.basic || 0),
+      hra: Number(payroll.hra || 0),
+      otherAllowance: Number(payroll.other_allowance || 0),
+      bonus,
+      specialAllowance,
+      electricityBill,
+      lic: Number(payroll.lic || 0),
+      pf: Number(payroll.pf || 0),
+      advanceAmount,
+      pt: Number(payroll.pt || 0),
+      salaryDeduction: Number(payroll.salary_structure_deduction || 0),
+      minusHra: Number(payroll.minus_hra || 0),
+      plusOtDifference: Number(payroll.plus_ot_difference || 0),
+    });
+
+    await client.query(
       `
       UPDATE payroll
       SET
@@ -1080,68 +1117,73 @@ export const updatePayrollForEmployee = async (
         special_allowance = $2,
         electricity_bill = $3,
         advance_amount = $4,
-        total_earnings = $5,
-        total_deductions = $6,
-        net_pay_amount = $7,
-        net_salary = $8,
+        system_overtime = $5,
+        system_fine = $6,
+        total_earnings = $7,
+        total_deductions = $8,
+        net_pay_amount = $9,
+        minus_hra = $10,
+        plus_ot_difference = $11,
+        net_salary = $12,
         updated_at = NOW()
-      WHERE employee_id = $9
-      AND payroll_month = $10
-      AND payroll_year = $11
+      WHERE employee_id = $13
+      AND payroll_month = $14
+      AND payroll_year = $15
       `,
       [
-        Number(
-          bonus.toFixed(2)
-        ),
-
-        Number(
-          specialAllowance.toFixed(2)
-        ),
-
-        Number(
-          electricityBill.toFixed(2)
-        ),
-
-        Number(
-          advanceAmount.toFixed(2)
-        ),
-
-        Number(
-          totalEarnings.toFixed(2)
-        ),
-
-        Number(
-          totalDeductions.toFixed(2)
-        ),
-
-        Number(
-          netPayAmount.toFixed(2)
-        ),
-
-        Number(
-          netSalary.toFixed(2)
-        ),
-
-        employee_id,
-        month,
-        year,
+        calcResult.bonus,
+        calcResult.specialAllowance,
+        calcResult.electricityBill,
+        calcResult.advanceAmount,
+        calcResult.systemOvertime,
+        calcResult.systemFine,
+        calcResult.totalEarnings,
+        calcResult.totalDeductions,
+        calcResult.netPayAmount,
+        calcResult.minusHra,
+        calcResult.plusOtDifference,
+        calcResult.netSalary,
+        employeeId,
+        payrollMonth,
+        payrollYear,
       ]
     );
 
-    res.status(200).json({
-      success: true,
-      message:
-        "Payroll recalculated successfully",
+    await insertAuditLogInTransaction(client, {
+      userId: adminUserId,
+      action: "RECALCULATE",
+      module: "PAYROLL",
+      recordId: Number(payroll.id),
+      details: {
+        employee_id: employeeId,
+        payroll_month: payrollMonth,
+        payroll_year: payrollYear,
+      },
     });
 
+    await client.query("COMMIT");
+    transactionStarted = false;
+
+    res.status(200).json({
+      success: true,
+      message: "Payroll recalculated successfully",
+    });
   } catch (error) {
-    console.error(error);
+    if (transactionStarted) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Rollback failed:", rollbackError);
+      }
+    }
+    console.error("Payroll Recalculation Error:", error);
 
     res.status(500).json({
       success: false,
-      message:
-        "Failed to recalculate payroll",
+      message: "Failed to recalculate payroll",
     });
+  } finally {
+    client.release();
   }
 };
 
@@ -1206,5 +1248,349 @@ export const getPayrolls = async (
       message:
         "Failed to fetch payroll",
     });
+  }
+};
+
+/*
+ * Individual Payroll Finalization
+ *
+ * Finalizes an individual employee's generated payroll for a given month and year.
+ * Verifies that the payroll record exists, is currently GENERATED, and that the
+ * employee has zero unresolved attendance exceptions (e.g. MISSING_CHECKOUT,
+ * active machine conflicts, or quarantined attendance jobs).
+ * Serializes with adjustments and recalculations using the shared advisory lock.
+ */
+export const finalizePayroll = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  const adminUserId = (req as AuthRequest).user?.id;
+  if (!adminUserId) {
+    res.status(401).json({
+      success: false,
+      message: "Authentication required",
+    });
+    return;
+  }
+
+  const employeeId = Number(req.body.employee_id ?? req.body.employeeId);
+  const payrollMonth = Number(
+    req.body.month ?? req.body.payroll_month ?? req.body.payrollMonth
+  );
+  const payrollYear = Number(
+    req.body.year ?? req.body.payroll_year ?? req.body.payrollYear
+  );
+
+  if (
+    !Number.isInteger(employeeId) ||
+    employeeId <= 0 ||
+    !Number.isInteger(payrollMonth) ||
+    payrollMonth < 1 ||
+    payrollMonth > 12 ||
+    !Number.isInteger(payrollYear) ||
+    payrollYear < 2000
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "Invalid employee ID, month, or year",
+    });
+    return;
+  }
+
+  const client = await pool.connect();
+  let transactionStarted = false;
+
+  try {
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    /*
+     * Transaction-scoped PostgreSQL advisory lock based on employee ID,
+     * payroll year and month to serialize finalization with adjustments and recalculation.
+     */
+    const lockPeriod = payrollYear * 100 + payrollMonth;
+    await client.query(
+      "SELECT pg_advisory_xact_lock($1, $2)",
+      [employeeId, lockPeriod]
+    );
+
+    /*
+     * Lock and retrieve the employee's payroll record.
+     */
+    const payrollResult = await client.query(
+      `
+      SELECT *
+      FROM payroll
+      WHERE employee_id = $1
+        AND payroll_month = $2
+        AND payroll_year = $3
+      FOR UPDATE
+      `,
+      [employeeId, payrollMonth, payrollYear]
+    );
+
+    if (payrollResult.rows.length === 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(404).json({
+        success: false,
+        message: "Payroll record not found for this employee and period",
+      });
+      return;
+    }
+
+    const payroll = payrollResult.rows[0];
+
+    if (payroll.status === "FINALIZED") {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(409).json({
+        success: false,
+        message: "Payroll is already finalized for this employee and period",
+      });
+      return;
+    }
+
+    if (payroll.status !== "GENERATED") {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(409).json({
+        success: false,
+        message: `Payroll in status '${payroll.status}' cannot be finalized`,
+      });
+      return;
+    }
+
+    /*
+     * Attendance Exception Verification
+     *
+     * An employee's payroll can only be finalized if all attendance in the
+     * payroll month is complete and free of unresolved exceptions.
+     */
+    const daysInMonth = new Date(
+      Date.UTC(payrollYear, payrollMonth, 0)
+    ).getUTCDate();
+    const startDate = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-01`;
+    const endDate = `${payrollYear}-${String(payrollMonth).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
+
+    // 1. Missing Checkouts in attendance
+    const missingCheckoutRes = await client.query(
+      `
+      SELECT id, attendance_date, status, check_in, check_out
+      FROM attendance
+      WHERE employee_id = $1
+        AND attendance_date >= $2
+        AND attendance_date <= $3
+        AND (
+          status = 'MISSING_CHECKOUT'
+          OR (check_in IS NOT NULL AND check_out IS NULL AND status NOT IN ('PRESENT', 'HALF_DAY', 'PAID_LEAVE', 'ABSENT'))
+        )
+      ORDER BY attendance_date ASC
+      `,
+      [employeeId, startDate, endDate]
+    );
+
+    // 2. Unresolved machine conflicts on manual overrides
+    let machineConflictRes = { rows: [] as any[] };
+    const colConflictCheck = await client.query(
+      `
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'attendance'
+        AND column_name = 'has_machine_conflict'
+      `
+    );
+    if (colConflictCheck.rows.length > 0) {
+      machineConflictRes = await client.query(
+        `
+        SELECT id, attendance_date, conflict_details
+        FROM attendance
+        WHERE employee_id = $1
+          AND attendance_date >= $2
+          AND attendance_date <= $3
+          AND has_machine_conflict = TRUE
+        ORDER BY attendance_date ASC
+        `,
+        [employeeId, startDate, endDate]
+      );
+    }
+
+    // 3. Unresolved queued attendance processing jobs (if queue table exists)
+    /*
+     * 3. Check for anomalous processing jobs in attendance_processing_jobs.
+     * The table is required by migration 004; fail closed if missing.
+     */
+    const jobTableCheck = await client.query(
+      `SELECT to_regclass('public.attendance_processing_jobs') AS regclass`
+    );
+
+    if (!jobTableCheck.rows[0]?.regclass) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(500).json({
+        success: false,
+        message:
+          "Server configuration error: Required table 'attendance_processing_jobs' is missing from schema.",
+      });
+      return;
+    }
+
+    const queueAnomaliesRes = await client.query(
+      `
+      SELECT id, work_date, status, last_error
+      FROM attendance_processing_jobs
+      WHERE employee_id = $1
+        AND work_date >= $2
+        AND work_date <= $3
+        AND status IN ('PENDING', 'PROCESSING', 'RETRY', 'FAILED', 'QUARANTINED')
+      ORDER BY work_date ASC
+      `,
+      [employeeId, startDate, endDate]
+    );
+
+    const missingCheckouts = missingCheckoutRes.rows;
+    const machineConflicts = machineConflictRes.rows;
+    const queueAnomalies = queueAnomaliesRes.rows;
+
+    const totalUnresolvedExceptions =
+      missingCheckouts.length + machineConflicts.length + queueAnomalies.length;
+
+    if (totalUnresolvedExceptions > 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+
+      res.status(409).json({
+        success: false,
+        message: `Cannot finalize payroll: Employee has ${totalUnresolvedExceptions} unresolved attendance exception(s)`,
+        unresolved_exceptions_count: totalUnresolvedExceptions,
+        exceptions: {
+          missing_checkouts: missingCheckouts.map((row) => ({
+            attendance_id: row.id,
+            date: row.attendance_date,
+            status: row.status,
+          })),
+          machine_conflicts: machineConflicts.map((row) => ({
+            attendance_id: row.id,
+            date: row.attendance_date,
+            conflict_details: row.conflict_details,
+          })),
+          processing_queue_anomalies: queueAnomalies.map((row) => ({
+            job_id: row.id,
+            work_date: row.work_date,
+            status: row.status,
+            reason: row.last_error,
+          })),
+        },
+      });
+      return;
+    }
+
+    const authUser = (req as AuthRequest).user;
+    if (!authUser || authUser.role !== "ADMIN" || !authUser.id) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(403).json({
+        success: false,
+        message:
+          "Forbidden: Finalization requires an authenticated administrator user ID.",
+      });
+      return;
+    }
+
+    const adminId = Number(authUser.id);
+    if (!Number.isInteger(adminId) || adminId <= 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(403).json({
+        success: false,
+        message:
+          "Forbidden: Valid administrator user ID required for finalization audit.",
+      });
+      return;
+    }
+
+    // Fail-closed verification: audit columns MUST exist in schema
+    const colAuditCheck = await client.query(
+      `
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'payroll'
+        AND column_name IN ('finalized_at', 'finalized_by')
+      `
+    );
+
+    if (colAuditCheck.rows.length < 2) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(500).json({
+        success: false,
+        message:
+          "Server configuration error: Required audit columns (finalized_at, finalized_by) are missing from payroll schema.",
+      });
+      return;
+    }
+
+    const updateRes = await client.query(
+      `
+      UPDATE payroll
+      SET
+        status = 'FINALIZED',
+        finalized_at = NOW(),
+        finalized_by = $1,
+        updated_at = NOW()
+      WHERE id = $2
+      RETURNING *
+      `,
+      [adminId, payroll.id]
+    );
+
+    const finalizedRow = updateRes.rows[0];
+
+    await insertAuditLogInTransaction(client, {
+      userId: adminUserId,
+      action: "FINALIZE",
+      module: "PAYROLL",
+      recordId: Number(finalizedRow.id),
+      details: {
+        employee_id: Number(finalizedRow.employee_id),
+        payroll_month: Number(finalizedRow.payroll_month),
+        payroll_year: Number(finalizedRow.payroll_year),
+      },
+    });
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
+    res.status(200).json({
+      success: true,
+      message: "Payroll finalized successfully",
+      data: {
+        payroll_id: finalizedRow.id,
+        employee_id: finalizedRow.employee_id,
+        payroll_month: finalizedRow.payroll_month,
+        payroll_year: finalizedRow.payroll_year,
+        status: "FINALIZED",
+        finalized_at: finalizedRow.finalized_at,
+        finalized_by: finalizedRow.finalized_by,
+      },
+    });
+  } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Rollback failed:", rollbackError);
+      }
+    }
+    console.error("Payroll Finalization Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to finalize payroll",
+    });
+  } finally {
+    client.release();
   }
 };

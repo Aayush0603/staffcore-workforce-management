@@ -12,6 +12,12 @@ export type ProcessingStatus =
   | "NO_SHIFT_ASSIGNMENT"
   | "AMBIGUOUS_SHIFT_ASSIGNMENT";
 
+export interface PunchPair {
+  checkIn: string;
+  checkOut: string;
+  hours: number;
+}
+
 export interface ProcessedAttendance {
   employeeId: number | null;
   employeeCode: string | null;
@@ -35,6 +41,10 @@ export interface ProcessedAttendance {
   processingStatus: ProcessingStatus;
 
   message: string;
+
+  pairs?: PunchPair[];
+
+  unmatchedPunch?: string | null;
 }
 
 export interface MachineTransaction {

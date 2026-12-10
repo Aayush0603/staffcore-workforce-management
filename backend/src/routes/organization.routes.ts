@@ -1,3 +1,4 @@
+
 import { Router } from "express";
 
 import {
@@ -5,10 +6,25 @@ import {
   updateOrganization,
 } from "../controllers/organization.controller";
 
+import { authenticateToken } from "../middleware/auth.middleware";
+import { authorizeRoles } from "../middleware/role.middleware";
+
 const router = Router();
 
-router.get("/", getOrganization);
+// Only ADMIN may read organization settings.
+router.get(
+  "/",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  getOrganization
+);
 
-router.put("/", updateOrganization);
+// Only ADMIN may modify organization settings.
+router.put(
+  "/",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  updateOrganization
+);
 
 export default router;

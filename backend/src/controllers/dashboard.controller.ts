@@ -40,10 +40,14 @@ export const getDashboardStats = async (
       `),
 
       /*
-       * TODAY'S ATTENDANCE
+       * TODAY'S ATTENDANCE (IST, active employees base)
        */
       pool.query(`
         SELECT
+          COUNT(*) FILTER (
+            WHERE a.id IS NULL
+          ) AS not_marked_yet,
+
           COUNT(*) FILTER (
             WHERE a.status = 'PRESENT'
           ) AS present,
@@ -57,38 +61,35 @@ export const getDashboardStats = async (
           ) AS absent,
 
           COUNT(*) FILTER (
-            WHERE a.status = 'UNMARKED'
-          ) AS unmarked,
+            WHERE a.status = 'MISSING_CHECKOUT'
+          ) AS missing_checkout,
 
           COUNT(*) FILTER (
             WHERE a.status = 'PAID_LEAVE'
-          ) AS paid_leave
+          ) AS paid_leave,
 
-        FROM attendance a
-        INNER JOIN employees e
-          ON e.id = a.employee_id
-        WHERE
-          a.attendance_date = CURRENT_DATE
-          AND e.status = 'ACTIVE'
+          COUNT(*) FILTER (
+            WHERE a.status = 'UNMARKED'
+          ) AS unmarked
+
+        FROM employees e
+        LEFT JOIN attendance a
+          ON a.employee_id = e.id
+          AND a.attendance_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+        WHERE e.status = 'ACTIVE'
       `),
 
       /*
-       * LAST 7 DAYS ATTENDANCE
+       * LAST 7 DAYS ATTENDANCE (IST)
        */
       pool.query(`
         WITH dates AS (
           SELECT
             generate_series(
-              CURRENT_DATE - INTERVAL '6 days',
-              CURRENT_DATE,
+              (NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '6 days',
+              (NOW() AT TIME ZONE 'Asia/Kolkata')::date,
               INTERVAL '1 day'
             )::date AS attendance_date
-        ),
-
-        active_employees AS (
-          SELECT id
-          FROM employees
-          WHERE status = 'ACTIVE'
         ),
 
         daily_attendance AS (
@@ -105,15 +106,7 @@ export const getDashboardStats = async (
 
             COUNT(*) FILTER (
               WHERE a.status = 'ABSENT'
-            ) AS recorded_absent,
-
-            COUNT(*) FILTER (
-              WHERE a.status = 'UNMARKED'
-            ) AS unmarked,
-
-            COUNT(*) FILTER (
-              WHERE a.status = 'PAID_LEAVE'
-            ) AS paid_leave
+            ) AS recorded_absent
 
           FROM attendance a
           INNER JOIN employees e
@@ -122,9 +115,9 @@ export const getDashboardStats = async (
           WHERE
             e.status = 'ACTIVE'
             AND a.attendance_date >=
-              CURRENT_DATE - INTERVAL '6 days'
+              (NOW() AT TIME ZONE 'Asia/Kolkata')::date - INTERVAL '6 days'
             AND a.attendance_date <=
-              CURRENT_DATE
+              (NOW() AT TIME ZONE 'Asia/Kolkata')::date
 
           GROUP BY a.attendance_date
         )
@@ -142,31 +135,8 @@ export const getDashboardStats = async (
             0
           ) AS half_day,
 
-          GREATEST(
-            (
-              SELECT COUNT(*)
-              FROM active_employees
-            )
-            -
-            COALESCE(
-              daily_attendance.present,
-              0
-            )
-            -
-            COALESCE(
-              daily_attendance.half_day,
-              0
-            )
-            -
-            COALESCE(
-              daily_attendance.unmarked,
-              0
-            )
-            -
-            COALESCE(
-              daily_attendance.paid_leave,
-              0
-            ),
+          COALESCE(
+            daily_attendance.recorded_absent,
             0
           ) AS absent
 
@@ -180,7 +150,7 @@ export const getDashboardStats = async (
       `),
 
       /*
-       * MONTHLY PAYROLL
+       * MONTHLY PAYROLL (IST)
        */
       pool.query(`
         SELECT
@@ -190,9 +160,9 @@ export const getDashboardStats = async (
           ) AS total
         FROM payroll
         WHERE payroll_month =
-          EXTRACT(MONTH FROM CURRENT_DATE)
+          EXTRACT(MONTH FROM (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
         AND payroll_year =
-          EXTRACT(YEAR FROM CURRENT_DATE)
+          EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
       `),
     ]);
 
@@ -204,46 +174,15 @@ export const getDashboardStats = async (
       activeEmployeesResult.rows[0].count
     );
 
-    const present = Number(
-      todayAttendanceResult.rows[0].present
-    );
+    const todayRow = todayAttendanceResult.rows[0] || {};
 
-    const halfDay = Number(
-      todayAttendanceResult.rows[0].half_day
-    );
-
-    const recordedAbsent = Number(
-      todayAttendanceResult.rows[0].absent
-    );
-
-    const unmarked = Number(
-      todayAttendanceResult.rows[0].unmarked
-    );
-
-    const paidLeave = Number(
-      todayAttendanceResult.rows[0].paid_leave
-    );
-
-    /*
-     * ---------------------------------------------------------
-     * TOTAL PRESENT TODAY
-     * ---------------------------------------------------------
-     */
-    const presentToday =
-      present + halfDay;
-
-    /*
-     * ---------------------------------------------------------
-     * TOTAL ABSENT TODAY
-     * ---------------------------------------------------------
-     */
-    const absentToday = Math.max(
-      activeEmployees -
-        presentToday -
-        unmarked -
-        paidLeave,
-      0
-    );
+    const presentToday = Number(todayRow.present || 0);
+    const halfDayToday = Number(todayRow.half_day || 0);
+    const absentToday = Number(todayRow.absent || 0);
+    const notMarkedYet = Number(todayRow.not_marked_yet || 0);
+    const missingCheckoutToday = Number(todayRow.missing_checkout || 0);
+    const paidLeaveToday = Number(todayRow.paid_leave || 0);
+    const unmarkedToday = Number(todayRow.unmarked || 0);
 
     /*
      * ---------------------------------------------------------
@@ -280,7 +219,7 @@ export const getDashboardStats = async (
     const attendancePercentage =
       activeEmployees > 0
         ? Math.round(
-            (presentToday /
+            ((presentToday + halfDayToday) /
               activeEmployees) *
               100
           )
@@ -301,7 +240,17 @@ export const getDashboardStats = async (
 
         presentToday,
 
+        halfDayToday,
+
         absentToday,
+
+        notMarkedYet,
+
+        missingCheckoutToday,
+
+        paidLeaveToday,
+
+        unmarkedToday,
 
         attendancePercentage,
 

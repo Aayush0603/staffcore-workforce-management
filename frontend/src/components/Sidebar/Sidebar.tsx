@@ -1,3 +1,4 @@
+import type { SVGProps } from "react";
 import {
   Drawer,
   List,
@@ -8,7 +9,24 @@ import {
   Box,
   Divider,
 } from "@mui/material";
-const ExitIcon = (props: any) => (
+import DashboardIcon from "@mui/icons-material/Dashboard";
+import PeopleIcon from "@mui/icons-material/People";
+import AccessTimeIcon from "@mui/icons-material/AccessTime";
+import PaymentsIcon from "@mui/icons-material/Payments";
+import GroupsIcon from "@mui/icons-material/Groups";
+import DescriptionIcon from "@mui/icons-material/Description";
+import ScheduleIcon from "@mui/icons-material/Schedule";
+import AccountBalanceWalletIcon from "@mui/icons-material/AccountBalanceWallet";
+import SettingsIcon from "@mui/icons-material/Settings";
+import ManageAccountsIcon from "@mui/icons-material/ManageAccounts";
+import HistoryIcon from "@mui/icons-material/History";
+
+import { useNavigate, useLocation } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
+
+export const DRAWER_WIDTH = 256;
+
+const ExitIcon = (props: SVGProps<SVGSVGElement>) => (
   <svg
     width="20"
     height="20"
@@ -27,279 +45,325 @@ const ExitIcon = (props: any) => (
     </g>
   </svg>
 );
-import DashboardIcon from "@mui/icons-material/Dashboard";
-import PeopleIcon from "@mui/icons-material/People";
-import AccessTimeIcon from "@mui/icons-material/AccessTime";
-import PaymentsIcon from "@mui/icons-material/Payments";
-import GroupsIcon from "@mui/icons-material/Groups";
-import DescriptionIcon from "@mui/icons-material/Description";
-import ScheduleIcon from "@mui/icons-material/Schedule";
-import AccountBalanceWalletIcon from "@mui/icons-material/AccountBalanceWallet";
-import SettingsIcon from "@mui/icons-material/Settings";
 
-import {
-  useNavigate,
-  useLocation,
-} from "react-router-dom";
+interface SidebarProps {
+  mobileOpen?: boolean;
+  onClose?: () => void;
+}
 
-const drawerWidth = 240;
-
-const Sidebar = () => {
+const Sidebar = ({ mobileOpen = false, onClose }: SidebarProps) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { user, logout } = useAuth();
 
   const menuItems = [
     {
       text: "Dashboard",
       icon: <DashboardIcon />,
       path: "/dashboard",
+      roles: ["ADMIN"],
     },
     {
       text: "Employees",
       icon: <PeopleIcon />,
       path: "/employees",
+      roles: ["ADMIN"],
     },
     {
       text: "Shift Management",
       icon: <ScheduleIcon />,
       path: "/shift-management",
+      roles: ["ADMIN"],
     },
     {
       text: "Attendance Log",
       icon: <AccessTimeIcon />,
       path: "/attendance",
+      roles: ["ADMIN"],
     },
-
     {
       text: "Monthly Attendance",
       icon: <AccessTimeIcon />,
       path: "/attendance/monthly",
+      roles: ["ADMIN"],
     },
     {
       text: "Salary Structure",
       path: "/salary-structure",
       icon: <AccountBalanceWalletIcon />,
+      roles: ["ADMIN"],
     },
-
     {
       text: "Payroll",
       icon: <PaymentsIcon />,
       path: "/payroll",
+      roles: ["ADMIN"],
     },
-
     {
       text: "Salary Slips",
       icon: <DescriptionIcon />,
       path: "/salary-slips",
+      roles: ["ADMIN"],
     },
-
     {
       text: "Organization Settings",
       icon: <SettingsIcon />,
       path: "/organization-settings",
+      roles: ["ADMIN"],
+    },
+    {
+      text: "User Management",
+      icon: <ManageAccountsIcon />,
+      path: "/user-management",
+      roles: ["ADMIN"],
+    },
+    {
+      text: "Audit Logs",
+      icon: <HistoryIcon />,
+      path: "/audit-logs",
+      roles: ["ADMIN"],
     },
   ];
 
-  return (
-    <Drawer
-      variant="permanent"
+  const visibleMenuItems = menuItems.filter((item) => {
+    if (!user?.role) return false;
+    return item.roles.includes(user.role);
+  });
+
+  const handleNavigate = (path: string) => {
+    navigate(path);
+    if (onClose) {
+      onClose();
+    }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    if (onClose) {
+      onClose();
+    }
+    navigate("/");
+  };
+
+  const drawerContent = (
+    <Box
       sx={{
-        width: drawerWidth,
-        flexShrink: 0,
-        "& .MuiDrawer-paper": {
-          width: drawerWidth,
-          boxSizing: "border-box",
-          borderRight: "1px solid rgba(255, 255, 255, 0.8)",
-          backgroundColor: "rgba(169, 180, 190, 0.8)", // Darker translucent grey for better glass contrast
-          backdropFilter: "blur(16px)",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden", // Disable scrollbar on the outer drawer container
-        },
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        backgroundColor: "#123B50",
+        color: "#FFFFFF",
       }}
     >
+      {/* Brand Header */}
       <Box
         sx={{
           px: 2.5,
           py: 2.5,
+          display: "flex",
+          alignItems: "center",
+          gap: 1.5,
+          minHeight: "64px",
         }}
       >
         <Box
           sx={{
+            width: 36,
+            height: 36,
+            borderRadius: 2,
+            backgroundColor: "#087F75",
             display: "flex",
             alignItems: "center",
-            gap: 1.2,
+            justifyContent: "center",
+            color: "#FFFFFF",
+            flexShrink: 0,
           }}
         >
-          <GroupsIcon
-            sx={{
-              color: "#115e59", // Dark green
-              fontSize: 28,
-            }}
-          />
-
+          <GroupsIcon sx={{ fontSize: 22 }} />
+        </Box>
+        <Box>
           <Typography
+            variant="h6"
             sx={{
-              fontWeight: 750,
-              fontSize: "1.2rem",
-              color: "#115e59", // Dark green brand color
-              letterSpacing: "-0.3px",
+              fontWeight: 700,
+              fontSize: "1.125rem",
+              color: "#FFFFFF",
+              letterSpacing: "-0.01em",
+              lineHeight: 1.2,
             }}
           >
             StaffCore
           </Typography>
+          <Typography
+            variant="caption"
+            sx={{
+              color: "rgba(255, 255, 255, 0.7)",
+              fontWeight: 500,
+              fontSize: "0.72rem",
+              display: "block",
+            }}
+          >
+            Workforce Management
+          </Typography>
         </Box>
-
-        <Typography
-          variant="body2"
-          sx={{
-            color: "#6b7280", // Soft grey
-            mt: 0.5,
-            fontWeight: 500,
-            fontSize: "0.75rem",
-          }}
-        >
-          Workforce Management System
-        </Typography>
       </Box>
 
-      <Divider sx={{ borderColor: "rgba(0, 0, 0, 0.08)", mb: 1, mx: 2 }} />
+      <Divider sx={{ borderColor: "rgba(255, 255, 255, 0.12)" }} />
 
-      <List
+      {/* Navigation Items */}
+      <Box
         sx={{
-          px: 1,
-          py: 0.5,
-          flex: 1,
+          flexGrow: 1,
           overflowY: "auto",
-          "&::-webkit-scrollbar": {
-            display: "none",
+          py: 1.5,
+          px: 1.5,
+          "&::-webkit-scrollbar": { width: 4 },
+          "&::-webkit-scrollbar-thumb": {
+            backgroundColor: "rgba(255, 255, 255, 0.2)",
+            borderRadius: 2,
           },
-          scrollbarWidth: "none",
-          msOverflowStyle: "none",
         }}
       >
-        {menuItems.map((item) => {
-          const isSelected = location.pathname === item.path;
-          return (
-            <ListItemButton
-              key={item.text}
-              onClick={() => navigate(item.path)}
-              selected={isSelected}
-              sx={{
-                mb: 1.2,
-                borderRadius: "12px",
-                py: 1.1,
-                px: 1.5,
-                backgroundColor: "rgba(255, 255, 255, 0.45)",
-                backdropFilter: "blur(8px)",
-                border: "1px solid rgba(255, 255, 255, 0.6)",
-                boxShadow: "0 2px 8px rgba(0,0,0,0.02)",
-                transition: "all 0.2s ease-in-out",
-                "& .MuiListItemIcon-root": {
-                  color: isSelected ? "#ffffff" : "#4b5563",
-                  minWidth: 36,
-                  transition: "color 0.2s ease",
-                },
-                "& .MuiListItemText-primary": {
-                  fontSize: "0.95rem",
-                  fontWeight: isSelected ? 600 : 500,
-                  color: isSelected ? "#ffffff" : "#4b5563",
-                  transition: "color 0.2s ease",
-                },
-                "&:hover": {
-                  backgroundColor: "rgba(255, 255, 255, 0.8)",
-                  boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
-                  "& .MuiListItemIcon-root": {
-                    color: isSelected ? "#ffffff" : "#111827",
-                  },
-                  "& .MuiListItemText-primary": {
-                    color: isSelected ? "#ffffff" : "#111827",
-                  },
-                },
-                "&.Mui-selected": {
-                  backgroundColor: "rgba(17, 94, 89, 0.85)", // Glassy dark green active background
-                  border: "1px solid rgba(17, 94, 89, 0.3)",
-                  boxShadow: "0 4px 16px rgba(17, 94, 89, 0.2)",
+        <List disablePadding>
+          {visibleMenuItems.map((item) => {
+            const isSelected = location.pathname === item.path;
+            return (
+              <ListItemButton
+                key={item.text}
+                selected={isSelected}
+                onClick={() => handleNavigate(item.path)}
+                sx={{
+                  borderRadius: 2,
+                  mb: 0.5,
+                  px: 1.5,
+                  py: 1,
+                  color: "rgba(255, 255, 255, 0.85)",
+                  transition: "background-color 0.15s ease, color 0.15s ease",
                   "&:hover": {
-                    backgroundColor: "rgba(17, 94, 89, 0.95)",
+                    backgroundColor: "rgba(255, 255, 255, 0.1)",
+                    color: "#FFFFFF",
                   },
-                },
-              }}
-            >
-              <ListItemIcon>{item.icon}</ListItemIcon>
-              <ListItemText primary={item.text} />
-            </ListItemButton>
-          );
-        })}
-      </List>
+                  "&.Mui-selected": {
+                    backgroundColor: "#087F75",
+                    color: "#FFFFFF",
+                    "&:hover": {
+                      backgroundColor: "#06635B",
+                    },
+                  },
+                }}
+              >
+                <ListItemIcon
+                  sx={{
+                    minWidth: 36,
+                    color: isSelected ? "#FFFFFF" : "rgba(255, 255, 255, 0.8)",
+                  }}
+                >
+                  {item.icon}
+                </ListItemIcon>
+                <ListItemText
+                  primary={item.text}
+                  slotProps={{
+                    primary: {
+                      sx: {
+                        fontSize: "0.9rem",
+                        fontWeight: isSelected ? 600 : 500,
+                      },
+                    },
+                  }}
+                />
+              </ListItemButton>
+            );
+          })}
+        </List>
+      </Box>
 
-      <Divider sx={{ borderColor: "rgba(0, 0, 0, 0.08)" }} />
+      <Divider sx={{ borderColor: "rgba(255, 255, 255, 0.12)" }} />
 
-      <List
-        sx={{
-          px: 1,
-          py: 1,
-          "&::-webkit-scrollbar": {
-            display: "none",
-          },
-          scrollbarWidth: "none",
-          msOverflowStyle: "none",
-        }}
-      >
+      {/* Logout */}
+      <Box sx={{ p: 1.5 }}>
         <ListItemButton
-          onClick={() => {
-            localStorage.removeItem("token");
-            navigate("/");
-          }}
+          onClick={handleLogout}
           sx={{
-            borderRadius: "12px",
+            borderRadius: 2,
+            px: 1.5,
             py: 1,
-            px: 2,
-            mx: 2,
-            mb: 2,
-            background: "rgba(239, 68, 68, 0.15)", // Red glass background
-            backdropFilter: "blur(8px)",
-            border: "1px solid rgba(239, 68, 68, 0.3)", // Red glass border
-            display: "flex",
-            justifyContent: "flex-start",
-            alignItems: "center",
-            boxShadow: "0 2px 8px rgba(239, 68, 68, 0.05)",
+            color: "#FCA5A5",
+            backgroundColor: "rgba(239, 68, 68, 0.12)",
+            border: "1px solid rgba(239, 68, 68, 0.28)",
             transition: "all 0.2s ease",
-            "& .MuiListItemIcon-root": {
-              minWidth: "auto",
-              mr: 1.5,
-              color: "#dc2626", // Red icon
-            },
-            "& .MuiListItemText-primary": {
-              fontSize: "0.95rem",
-              fontWeight: 600,
-              color: "#dc2626", // Red text
-            },
             "&:hover": {
-              background: "rgba(239, 68, 68, 0.5)", // Bright red glass background on hover
-              transform: "translateY(-2px)",
-              boxShadow: "0 0 16px rgba(239, 68, 68, 0.5)", // Glowing red shadow
-              border: "1px solid rgba(239, 68, 68, 0.8)", // Bright red glass border
-              "& .MuiListItemIcon-root": {
-                color: "#ffffff", // Pure white icon on hover
+              backgroundColor: "#DC2626",
+              borderColor: "#DC2626",
+              color: "#FFFFFF",
+              "& .exit-arrow": {
+                transform: "translateX(-2px)",
               },
-              "& .MuiListItemText-primary": {
-                color: "#ffffff", // Pure white text on hover
-              },
-            },
-            "&:active": {
-              transform: "translateY(0)",
             },
           }}
         >
-          <ListItemIcon>
+          <ListItemIcon sx={{ minWidth: 36, color: "inherit" }}>
             <ExitIcon />
           </ListItemIcon>
-
-          <ListItemText primary="Logout" />
+          <ListItemText
+            primary="Logout"
+            slotProps={{
+              primary: {
+                sx: {
+                  fontSize: "0.9rem",
+                  fontWeight: 600,
+                },
+              },
+            }}
+          />
         </ListItemButton>
-      </List>
-    </Drawer>
+      </Box>
+    </Box>
+  );
+
+  return (
+    <Box
+      component="nav"
+      sx={{ width: { md: DRAWER_WIDTH }, flexShrink: { md: 0 } }}
+      aria-label="sidebar navigation"
+    >
+      {/* Mobile / Tablet Temporary Drawer */}
+      <Drawer
+        variant="temporary"
+        open={mobileOpen}
+        onClose={onClose}
+        ModalProps={{ keepMounted: true }}
+        sx={{
+          display: { xs: "block", md: "none" },
+          "& .MuiDrawer-paper": {
+            width: DRAWER_WIDTH,
+            boxSizing: "border-box",
+            border: "none",
+            borderRadius: 0,
+            backgroundColor: "#123B50",
+          },
+        }}
+      >
+        {drawerContent}
+      </Drawer>
+
+      {/* Desktop Permanent Drawer */}
+      <Drawer
+        variant="permanent"
+        open
+        sx={{
+          display: { xs: "none", md: "block" },
+          "& .MuiDrawer-paper": {
+            width: DRAWER_WIDTH,
+            boxSizing: "border-box",
+            borderRight: "1px solid rgba(255, 255, 255, 0.08)",
+            borderRadius: 0,
+            backgroundColor: "#123B50",
+          },
+        }}
+      >
+        {drawerContent}
+      </Drawer>
+    </Box>
   );
 };
 

@@ -1,6 +1,9 @@
 import { createRoot } from "react-dom/client";
+import { ThemeProvider } from "@mui/material/styles";
+import CssBaseline from "@mui/material/CssBaseline";
 
 import App from "./App";
+import staffCoreTheme from "./theme/theme";
 
 import {
   AuthProvider,
@@ -9,7 +12,10 @@ import {
 createRoot(
   document.getElementById("root")!
 ).render(
-  <AuthProvider>
-    <App />
-  </AuthProvider>
+  <ThemeProvider theme={staffCoreTheme}>
+    <CssBaseline />
+    <AuthProvider>
+      <App />
+    </AuthProvider>
+  </ThemeProvider>
 );

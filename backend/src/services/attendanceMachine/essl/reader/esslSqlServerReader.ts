@@ -1,3 +1,4 @@
+
 export interface SqlServerPunch {
   employeeCode: string;
   punchTime: Date;
@@ -13,30 +14,40 @@ export interface SqlServerCursor {
   lastEmployeeCode: string;
 }
 
+export interface SqlServerOdbcConnection {
+  query(
+    sql: string,
+    parameters?: unknown[],
+  ): Promise<any[]>;
+
+  close(): Promise<void>;
+}
+
+export type SqlServerOdbcConnector = (
+  connectionString: string,
+) => Promise<SqlServerOdbcConnection>;
+
 /**
  * Read attendance punches from the eTimeTrackLite
  * SQL Server database.
  *
- * Source:
- *
- *   TimeTrack.dbo.Atten
+ * Source: TimeTrack.dbo.Atten
  *
  * The reader is intentionally read-only.
  *
- * Cursor:
- *
- *   LogDateTime + EmployeeCode
+ * Cursor: LogDateTime + EmployeeCode
  *
  * Records are returned in chronological order.
+ *
+ * An optional connector is provided for unit tests.
+ * Production calls continue to use the ODBC driver.
  */
 export async function readSqlServerPunches(
   config: SqlServerReaderConfig,
   cursor?: SqlServerCursor,
+  connectOverride?: SqlServerOdbcConnector,
 ): Promise<SqlServerPunch[]> {
-  let connection: any = null;
-
-  const odbc =
-    require("odbc") as typeof import("odbc");
+  let connection: SqlServerOdbcConnection | null = null;
 
   if (!config.connectionString.trim()) {
     throw new Error(
@@ -47,9 +58,7 @@ export async function readSqlServerPunches(
   if (cursor) {
     if (
       !(cursor.lastLogDateTime instanceof Date) ||
-      Number.isNaN(
-        cursor.lastLogDateTime.getTime(),
-      )
+      Number.isNaN(cursor.lastLogDateTime.getTime())
     ) {
       throw new Error(
         "Invalid SQL Server cursor lastLogDateTime.",
@@ -63,29 +72,29 @@ export async function readSqlServerPunches(
     }
   }
 
+  const connect: SqlServerOdbcConnector =
+    connectOverride ??
+    (async (connectionString) => {
+      const odbc =
+        require("odbc") as typeof import("odbc");
+
+      return odbc.connect(
+        connectionString,
+      ) as Promise<SqlServerOdbcConnection>;
+    });
+
   try {
     console.log("");
-    console.log(
-      "========================================",
-    );
-    console.log(
-      "CONNECTING TO ESSL SQL SERVER",
-    );
-    console.log(
-      "========================================",
-    );
+    console.log("========================================");
+    console.log("CONNECTING TO ESSL SQL SERVER");
+    console.log("========================================");
 
-    connection = await odbc.connect(
-      config.connectionString,
-    );
+    connection = await connect(config.connectionString);
 
-    console.log(
-      "SQL Server connection successful.",
-    );
+    console.log("SQL Server connection successful.");
 
     let whereClause = "";
-
-    const parameters: any[] = [];
+    const parameters: unknown[] = [];
 
     if (cursor) {
       whereClause = `
@@ -113,12 +122,8 @@ export async function readSqlServerPunches(
       );
     } else {
       console.log("");
-      console.log(
-        "SQL Server cursor: NONE",
-      );
-      console.log(
-        "Reading all available records.",
-      );
+      console.log("SQL Server cursor: NONE");
+      console.log("Reading all available records.");
     }
 
     const query = `
@@ -134,15 +139,9 @@ export async function readSqlServerPunches(
     `;
 
     console.log("");
-    console.log(
-      "========================================",
-    );
-    console.log(
-      "READING SQL SERVER ATTENDANCE",
-    );
-    console.log(
-      "========================================",
-    );
+    console.log("========================================");
+    console.log("READING SQL SERVER ATTENDANCE");
+    console.log("========================================");
     console.log("");
     console.log("Table: dbo.Atten");
     console.log("");
@@ -150,63 +149,50 @@ export async function readSqlServerPunches(
     console.log(query);
     console.log("");
 
-    const rows =
-      await connection.query(
-        query,
-        parameters,
-      );
-
-    console.log(
-      `Rows returned: ${rows.length}`,
+    const rows = await connection.query(
+      query,
+      parameters,
     );
 
-    return rows.map(
-      (row: any) => {
-        if (
-          row.EmployeeCode === null ||
-          row.EmployeeCode === undefined
-        ) {
-          throw new Error(
-            "dbo.Atten contains a row with NULL EmployeeCode.",
-          );
-        }
+    console.log(`Rows returned: ${rows.length}`);
 
-        if (
-          row.LogDateTime === null ||
-          row.LogDateTime === undefined
-        ) {
-          throw new Error(
-            "dbo.Atten contains a row with NULL LogDateTime.",
-          );
-        }
+    return rows.map((row: any) => {
+      if (
+        row.EmployeeCode === null ||
+        row.EmployeeCode === undefined
+      ) {
+        throw new Error(
+          "dbo.Atten contains a row with NULL EmployeeCode.",
+        );
+      }
 
-        const punchTime =
-          new Date(row.LogDateTime);
+      if (
+        row.LogDateTime === null ||
+        row.LogDateTime === undefined
+      ) {
+        throw new Error(
+          "dbo.Atten contains a row with NULL LogDateTime.",
+        );
+      }
 
-        if (
-          Number.isNaN(
-            punchTime.getTime(),
-          )
-        ) {
-          throw new Error(
-            `Invalid LogDateTime received from dbo.Atten: ${row.LogDateTime}`,
-          );
-        }
+      const punchTime = new Date(row.LogDateTime);
 
-        return {
-          employeeCode:
-            String(row.EmployeeCode),
+      if (Number.isNaN(punchTime.getTime())) {
+        throw new Error(
+          `Invalid LogDateTime received from dbo.Atten: ${row.LogDateTime}`,
+        );
+      }
 
-          punchTime,
-
-          direction:
-            row.Direction === null ||
-            row.Direction === undefined
-              ? null
-              : String(row.Direction),
-        };
-      },
-    );
+      return {
+        employeeCode: String(row.EmployeeCode),
+        punchTime,
+        direction:
+          row.Direction === null ||
+          row.Direction === undefined
+            ? null
+            : String(row.Direction),
+      };
+    });
   } finally {
     if (connection) {
       await connection.close();

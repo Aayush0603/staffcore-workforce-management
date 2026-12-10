@@ -50,10 +50,10 @@ import {
   updateBankDetails,
 } from "../../services/employeeBankService";
 
-import { uploadJoiningLetter } from "../../services/uploadService";
-
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:5000";
+import {
+  fetchJoiningLetterBlob,
+  uploadJoiningLetter,
+} from "../../services/uploadService";
 
 const steps = [
   "Profile Information",
@@ -135,6 +135,26 @@ const AddEmployee = () => {
     account_holder_name: "",
     upi_id: "",
   });
+
+  const [viewingLetter, setViewingLetter] = useState(false);
+
+  const handleViewJoiningLetter = async () => {
+    if (!profileData.joining_letter_url) return;
+    try {
+      setViewingLetter(true);
+      const blob = await fetchJoiningLetterBlob(profileData.joining_letter_url);
+      const objectUrl = URL.createObjectURL(blob);
+      window.open(objectUrl, "_blank", "noopener,noreferrer");
+      window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+      }, 60_000);
+    } catch (error) {
+      console.error("Failed to open joining letter:", error);
+      alert("Failed to load joining letter.");
+    } finally {
+      setViewingLetter(false);
+    }
+  };
 
   /*
    * ---------------------------------------------------------
@@ -1486,12 +1506,11 @@ const AddEmployee = () => {
                   <Button
                     variant="outlined"
                     size="small"
-                    component="a"
-                    href={`${API_URL}${profileData.joining_letter_url}`}
-                    target="_blank"
+                    onClick={handleViewJoiningLetter}
+                    disabled={viewingLetter}
                     sx={{ mt: 1 }}
                   >
-                    View Letter
+                    {viewingLetter ? "Opening..." : "View Letter"}
                   </Button>
                 )}
               </Box>

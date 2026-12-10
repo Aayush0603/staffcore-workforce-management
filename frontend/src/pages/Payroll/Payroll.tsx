@@ -15,6 +15,8 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
+  Chip,
+  Alert,
 } from "@mui/material";
 
 import Button from "@mui/material/Button";
@@ -26,6 +28,7 @@ import AdminLayout from "../../layouts/AdminLayout/AdminLayout";
 import {
   getPayrolls,
   generatePayroll,
+  finalizePayroll,
   downloadPayrollExcel,
   downloadPayrollPdf,
 } from "../../services/payrollService";
@@ -73,7 +76,68 @@ interface PayrollRecord {
 
   net_salary: number;
   remarks: string;
+  status?: "GENERATED" | "FINALIZED" | string;
+  finalized_at?: string | null;
+  finalized_by?: number | null;
 }
+
+interface MissingCheckoutException {
+  attendance_id: number;
+  date: string;
+  status: string;
+}
+
+interface MachineConflictException {
+  attendance_id: number;
+  date: string;
+  conflict_details?: string | null;
+}
+
+interface QueueAnomalyException {
+  job_id: number;
+  work_date: string;
+  status: string;
+  reason?: string | null;
+}
+
+interface FinalizeHoldState {
+  employeeName: string;
+  message: string;
+  unresolvedCount: number;
+  missingCheckouts: MissingCheckoutException[];
+  machineConflicts: MachineConflictException[];
+  queueAnomalies: QueueAnomalyException[];
+}
+
+interface SkippedEmployeeInfo {
+  employee_id: number;
+  employee_code?: string;
+  full_name?: string;
+  reason: string;
+}
+
+interface GenerationSummary {
+  message: string;
+  generatedCount: number;
+  skippedCount: number;
+  skippedEmployees: SkippedEmployeeInfo[];
+}
+
+const getIstTodayParts = () => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const year = Number(parts.find((p) => p.type === "year")?.value);
+  const month = Number(parts.find((p) => p.type === "month")?.value);
+  const day = Number(parts.find((p) => p.type === "day")?.value);
+  const iso = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+
+  return { year, month, day, iso };
+};
 
 const Payroll = () => {
 
@@ -92,11 +156,28 @@ const Payroll = () => {
   const [saving, setSaving] =
   useState(false);
 
-  const [month, setMonth] =
-  useState(new Date().getMonth() + 1);
+  const initialIst = getIstTodayParts();
 
-  const [year, setYear] =
-  useState(new Date().getFullYear());
+  const [month, setMonth] = useState(initialIst.month);
+
+  const [year, setYear] = useState(initialIst.year);
+
+  const [cutoffDate, setCutoffDate] = useState(initialIst.iso);
+
+  const [generating, setGenerating] = useState(false);
+
+  const [finalizingId, setFinalizingId] = useState<number | null>(null);
+
+  const [statusFeedback, setStatusFeedback] = useState<{
+    severity: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const [generationSummary, setGenerationSummary] =
+    useState<GenerationSummary | null>(null);
+
+  const [finalizeHold, setFinalizeHold] =
+    useState<FinalizeHoldState | null>(null);
 
   const [downloadAnchorEl, setDownloadAnchorEl] =
   useState<null | HTMLElement>(null);
@@ -146,68 +227,177 @@ const [adjustmentData, setAdjustmentData] =
   }
 };
 
-  const handleGeneratePayroll =
-  async () => {
+  const istToday = getIstTodayParts();
+  const isCurrentMonth = year === istToday.year && month === istToday.month;
+  const isFutureMonth =
+    year > istToday.year || (year === istToday.year && month > istToday.month);
+  const monthStartIso = `${year}-${String(month).padStart(2, "0")}-01`;
 
-    try {
-
-      await generatePayroll(
-        month,
-        year
-      );
-
-      alert(
-        "Payroll generated successfully"
-      );
-
-      await fetchPayrolls();
-
-    } catch (error: any) {
-
-  console.error(error);
-
-  alert(
-    error?.response?.data?.message ||
-    "Payroll generation failed"
-  );
-
-}
+  const extractBackendErrorMessage = (error: unknown, fallback: string): string => {
+    const err = error as { response?: { data?: { message?: string } }; message?: string };
+    return err?.response?.data?.message || err?.message || fallback;
   };
 
-  const handleOpenAdjustment =
-  async (employee: any) => {
+  const handleGeneratePayroll = async () => {
+    if (generating) return;
+    setStatusFeedback(null);
+    setGenerationSummary(null);
 
+    if (isFutureMonth) {
+      setStatusFeedback({
+        severity: "error",
+        message: "Cannot generate payroll for a future month.",
+      });
+      return;
+    }
+
+    if (isCurrentMonth) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cutoffDate)) {
+        setStatusFeedback({
+          severity: "error",
+          message: "Please select a valid cutoff date for the current month.",
+        });
+        return;
+      }
+
+      const [cYear, cMonth] = cutoffDate.split("-").map(Number);
+      if (cYear !== year || cMonth !== month) {
+        setStatusFeedback({
+          severity: "error",
+          message: "Cutoff date must belong to the selected payroll month and year.",
+        });
+        return;
+      }
+
+      if (cutoffDate > istToday.iso) {
+        setStatusFeedback({
+          severity: "error",
+          message: "Cutoff date cannot be in the future (Asia/Kolkata).",
+        });
+        return;
+      }
+    }
+
+    setGenerating(true);
+    try {
+      const response = isCurrentMonth
+        ? await generatePayroll(month, year, cutoffDate)
+        : await generatePayroll(month, year);
+
+      setGenerationSummary({
+        message: response?.message || "Payroll generated successfully",
+        generatedCount: Number(response?.generatedCount ?? response?.data?.length ?? 0),
+        skippedCount: Number(response?.skippedCount ?? 0),
+        skippedEmployees: Array.isArray(response?.skippedEmployees)
+          ? response.skippedEmployees
+          : [],
+      });
+
+      await fetchPayrolls();
+    } catch (error: unknown) {
+      console.error(error);
+      setStatusFeedback({
+        severity: "error",
+        message: extractBackendErrorMessage(error, "Payroll generation failed"),
+      });
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleFinalizePayroll = async (item: PayrollRecord) => {
+    if (finalizingId !== null || item.status !== "GENERATED") return;
+
+    const confirmed = window.confirm(
+      `Finalize payroll for ${item.full_name} (${item.employee_code}) for ${month}/${year}? Once finalized, this payroll cannot be edited.`
+    );
+    if (!confirmed) return;
+
+    setFinalizingId(item.employee_id);
+    setStatusFeedback(null);
+
+    try {
+      const response = await finalizePayroll(item.employee_id, month, year);
+      setStatusFeedback({
+        severity: "success",
+        message:
+          response?.message ||
+          `Payroll finalized successfully for ${item.full_name}.`,
+      });
+      await fetchPayrolls();
+    } catch (error: unknown) {
+      console.error(error);
+      const err = error as {
+        response?: {
+          status?: number;
+          data?: {
+            message?: string;
+            unresolved_exceptions_count?: number;
+            exceptions?: {
+              missing_checkouts?: MissingCheckoutException[];
+              machine_conflicts?: MachineConflictException[];
+              processing_queue_anomalies?: QueueAnomalyException[];
+            };
+          };
+        };
+      };
+
+      const data = err?.response?.data;
+      if (
+        err?.response?.status === 409 &&
+        data?.exceptions &&
+        Number(data?.unresolved_exceptions_count || 0) > 0
+      ) {
+        setFinalizeHold({
+          employeeName: `${item.full_name} (${item.employee_code})`,
+          message: data.message || "Cannot finalize payroll due to unresolved attendance exceptions.",
+          unresolvedCount: Number(data.unresolved_exceptions_count),
+          missingCheckouts: data.exceptions.missing_checkouts || [],
+          machineConflicts: data.exceptions.machine_conflicts || [],
+          queueAnomalies: data.exceptions.processing_queue_anomalies || [],
+        });
+      } else {
+        setStatusFeedback({
+          severity: "error",
+          message: extractBackendErrorMessage(error, "Failed to finalize payroll"),
+        });
+      }
+    } finally {
+      setFinalizingId(null);
+    }
+  };
+
+  const handleOpenAdjustment = async (employee: PayrollRecord) => {
     setSelectedEmployee(employee);
-
-    const response =
-      await getAdjustmentByEmployee(
+    try {
+      const response = await getAdjustmentByEmployee(
         employee.employee_id,
         month,
         year
       );
 
-    const adjustment =
-      response.data || {};
+      const adjustment = response.data || {};
 
-    setAdjustmentData({
-      electricity_bill:
-        adjustment.electricity_bill || 0,
+      setAdjustmentData({
+        electricity_bill: adjustment.electricity_bill || 0,
+        advance_amount: adjustment.advance_amount || 0,
+        bonus: adjustment.bonus || 0,
+        special_allowance: adjustment.special_allowance || 0,
+        remarks: adjustment.remarks || "",
+      });
 
-      advance_amount:
-        adjustment.advance_amount || 0,
-
-      bonus:
-        adjustment.bonus || 0,
-
-      special_allowance:
-        adjustment.special_allowance || 0,
-
-      remarks:
-        adjustment.remarks || "",
-    });
-
-    setOpenAdjustment(true);
-};
+      setOpenAdjustment(true);
+    } catch (error: unknown) {
+      console.error(error);
+      setStatusFeedback({
+        severity: "error",
+        message: extractBackendErrorMessage(
+          error,
+          "Failed to load payroll adjustment"
+        ),
+      });
+    }
+  };
 
 const handleSaveAdjustment =
   async () => {
@@ -249,10 +439,6 @@ await createPayrollAdjustment({
     adjustmentData.remarks,
 });
 
-      alert(
-        "Adjustment saved successfully"
-      );
-
       await recalculatePayroll(
   selectedEmployee.employee_id,
   month,
@@ -261,17 +447,23 @@ await createPayrollAdjustment({
 
       await fetchPayrolls();
 
+      setStatusFeedback({
+        severity: "success",
+        message: "Adjustment saved and payroll recalculated successfully.",
+      });
+
       setOpenAdjustment(
         false
       );
 
-   } catch (error) {
+   } catch (error: unknown) {
 
   console.error(error);
 
-  alert(
-    "Failed to save adjustment"
-  );
+  setStatusFeedback({
+    severity: "error",
+    message: extractBackendErrorMessage(error, "Failed to save adjustment"),
+  });
 
 } finally {
 
@@ -452,11 +644,26 @@ const handleDownloadPdf =
       sx={{ width: 150 }}
     />
 
+    {isCurrentMonth && (
+      <TextField
+        label="Cutoff Date"
+        type="date"
+        value={cutoffDate}
+        onChange={(e) => setCutoffDate(e.target.value)}
+        slotProps={{
+          inputLabel: { shrink: true },
+          htmlInput: { min: monthStartIso, max: istToday.iso },
+        }}
+        sx={{ width: 180 }}
+      />
+    )}
+
     <Button
   variant="contained"
+  disabled={generating || isFutureMonth}
   onClick={handleGeneratePayroll}
 >
-  Generate Payroll
+  {generating ? "Generating..." : "Generate Payroll"}
 </Button>
 
 <Button
@@ -498,6 +705,46 @@ const handleDownloadPdf =
 </Menu>
   </Box>
 </Paper>
+
+        {isFutureMonth && (
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            Future payroll months are not allowed. Select the current month or a historical month.
+          </Alert>
+        )}
+
+        {statusFeedback && (
+          <Alert
+            severity={statusFeedback.severity}
+            onClose={() => setStatusFeedback(null)}
+            sx={{ mb: 2 }}
+          >
+            {statusFeedback.message}
+          </Alert>
+        )}
+
+        {generationSummary && (
+          <Alert
+            severity={generationSummary.skippedCount > 0 ? "warning" : "success"}
+            onClose={() => setGenerationSummary(null)}
+            sx={{ mb: 2 }}
+          >
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              {generationSummary.message} — Generated: {generationSummary.generatedCount}, Skipped: {generationSummary.skippedCount}
+            </Typography>
+            {generationSummary.skippedEmployees.length > 0 && (
+              <Box component="ul" sx={{ mt: 1, mb: 0, pl: 2 }}>
+                {generationSummary.skippedEmployees.map((emp) => (
+                  <li key={`${emp.employee_id}-${emp.reason}`}>
+                    <Typography variant="caption">
+                      {emp.full_name || `Employee #${emp.employee_id}`}
+                      {emp.employee_code ? ` (${emp.employee_code})` : ""}: {emp.reason}
+                    </Typography>
+                  </li>
+                ))}
+              </Box>
+            )}
+          </Alert>
+        )}
 
         <Paper
           sx={{
@@ -571,6 +818,8 @@ const handleDownloadPdf =
       <TableCell>Total Deductions</TableCell>
 
       <TableCell>Net Salary</TableCell>
+
+      <TableCell>Status</TableCell>
 
       <TableCell>Action</TableCell>
 
@@ -667,19 +916,37 @@ const handleDownloadPdf =
 </TableCell>
 
 <TableCell>
-
-  <Button
+  <Chip
     size="small"
+    label={item.status || "GENERATED"}
+    color={item.status === "FINALIZED" ? "success" : "warning"}
     variant="outlined"
-    onClick={() =>
-      handleOpenAdjustment(
-        item
-      )
-    }
-  >
-    Edit
-  </Button>
+  />
+</TableCell>
 
+<TableCell>
+  <Box sx={{ display: "flex", gap: 1 }}>
+    <Button
+      size="small"
+      variant="outlined"
+      disabled={item.status === "FINALIZED"}
+      onClick={() => handleOpenAdjustment(item)}
+    >
+      Edit
+    </Button>
+
+    {item.status === "GENERATED" && (
+      <Button
+        size="small"
+        variant="contained"
+        color="primary"
+        disabled={finalizingId !== null}
+        onClick={() => handleFinalizePayroll(item)}
+      >
+        {finalizingId === item.employee_id ? "Finalizing..." : "Finalize"}
+      </Button>
+    )}
+  </Box>
 </TableCell>
                     </TableRow>
                   )
@@ -820,6 +1087,84 @@ const handleDownloadPdf =
   </DialogActions>
 
 </Dialog>
+
+      <Dialog
+        open={Boolean(finalizeHold)}
+        onClose={() => setFinalizeHold(null)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle>
+          Payroll Finalization Blocked — {finalizeHold?.employeeName}
+        </DialogTitle>
+        <DialogContent>
+          {finalizeHold && (
+            <Box sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
+              <Alert severity="error">
+                {finalizeHold.message} (Unresolved exceptions:{" "}
+                {finalizeHold.unresolvedCount})
+              </Alert>
+
+              {finalizeHold.missingCheckouts.length > 0 && (
+                <Box>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 0.5 }}>
+                    Missing Checkouts ({finalizeHold.missingCheckouts.length})
+                  </Typography>
+                  <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+                    {finalizeHold.missingCheckouts.map((mc) => (
+                      <li key={`mc-${mc.attendance_id}`}>
+                        <Typography variant="body2">
+                          Date: {mc.date} — Status: {mc.status}
+                        </Typography>
+                      </li>
+                    ))}
+                  </Box>
+                </Box>
+              )}
+
+              {finalizeHold.machineConflicts.length > 0 && (
+                <Box>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 0.5 }}>
+                    Machine vs Manual Conflicts ({finalizeHold.machineConflicts.length})
+                  </Typography>
+                  <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+                    {finalizeHold.machineConflicts.map((conf) => (
+                      <li key={`conf-${conf.attendance_id}`}>
+                        <Typography variant="body2">
+                          Date: {conf.date} — {conf.conflict_details || "Conflict detected"}
+                        </Typography>
+                      </li>
+                    ))}
+                  </Box>
+                </Box>
+              )}
+
+              {finalizeHold.queueAnomalies.length > 0 && (
+                <Box>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 0.5 }}>
+                    Biometric Queue Anomalies ({finalizeHold.queueAnomalies.length})
+                  </Typography>
+                  <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+                    {finalizeHold.queueAnomalies.map((qa) => (
+                      <li key={`qa-${qa.job_id}`}>
+                        <Typography variant="body2">
+                          Work Date: {qa.work_date} — Status: {qa.status}
+                          {qa.reason ? ` — Reason: ${qa.reason}` : ""}
+                        </Typography>
+                      </li>
+                    ))}
+                  </Box>
+                </Box>
+              )}
+            </Box>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button variant="contained" onClick={() => setFinalizeHold(null)}>
+            Close
+          </Button>
+        </DialogActions>
+      </Dialog>
     </AdminLayout>
   );
 };

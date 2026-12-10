@@ -9,7 +9,7 @@ import { authorizeRoles } from "../middleware/role.middleware";
 
 const router = Router();
 
-router.get("/", authenticateToken, getDepartments);
+router.get("/", authenticateToken, authorizeRoles("ADMIN"), getDepartments);
 router.post(
   "/",
   authenticateToken,

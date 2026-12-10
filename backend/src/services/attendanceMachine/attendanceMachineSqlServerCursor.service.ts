@@ -1,4 +1,5 @@
 import pool from "../../config/db";
+import { PoolClient } from "pg";
 
 export interface AttendanceMachineSqlServerCursor {
   deviceSerial: string;
@@ -21,6 +22,7 @@ export interface AttendanceMachineSqlServerCursor {
  */
 export async function getAttendanceMachineSqlServerCursor(
   deviceSerial: string,
+  client?: PoolClient,
 ): Promise<AttendanceMachineSqlServerCursor | null> {
   if (!deviceSerial.trim()) {
     throw new Error(
@@ -28,7 +30,7 @@ export async function getAttendanceMachineSqlServerCursor(
     );
   }
 
-  const result = await pool.query(
+  const result = await (client ?? pool).query(
     `
     SELECT
       device_serial,

@@ -2,77 +2,47 @@ import { Request, Response } from "express";
 import pool from "../config/db";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { PoolClient } from "pg";
 import { AuthRequest } from "../middleware/auth.middleware";
-
-export const registerUser = async (
-  req: Request,
-  res: Response
-): Promise<void> => {
-  try {
-    const {
-      employee_id,
-      username,
-      password,
-      role,
-    } = req.body;
-
-    const hashedPassword =
-      await bcrypt.hash(password, 10);
-
-    const result = await pool.query(
-      `
-      INSERT INTO users
-      (
-        employee_id,
-        username,
-        password_hash,
-        role
-      )
-      VALUES ($1, $2, $3, $4)
-      RETURNING id, employee_id, username, role
-      `,
-      [
-        employee_id,
-        username,
-        hashedPassword,
-        role,
-      ]
-    );
-
-    res.status(201).json({
-      success: true,
-      data: result.rows[0],
-    });
-  } catch (error) {
-    console.error(error);
-
-    res.status(500).json({
-      success: false,
-      message: "Failed to register user",
-    });
-  }
-};
+import { JWT_SECRET } from "../config/env";
+import { insertAuditLogInTransaction } from "../services/audit.service";
 
 export const loginUser = async (
   req: Request,
   res: Response
 ): Promise<void> => {
   try {
-    const {
-      username,
-      password,
-    } = req.body;
+    const { username, password } = req.body ?? {};
+
+    if (
+      typeof username !== "string" ||
+      typeof password !== "string" ||
+      username.trim().length === 0 ||
+      password.length === 0
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Username and password are required",
+      });
+      return;
+    }
 
     const userResult = await pool.query(
       `
-      SELECT *
+      SELECT
+        id,
+        username,
+        password_hash,
+        role,
+        is_active,
+        token_version
       FROM users
       WHERE username = $1
       `,
-      [username]
+      [username.trim()]
     );
 
-    if (userResult.rows.length === 0) {
+if (userResult.rows.length === 0) {
       res.status(401).json({
         success: false,
         message:
@@ -84,6 +54,15 @@ export const loginUser = async (
 
     const user =
       userResult.rows[0];
+
+    if (!user.is_active) {
+      res.status(401).json({
+        success: false,
+        message: "Invalid username or password",
+      });
+      return;
+    }
+
 
     const isPasswordValid =
       await bcrypt.compare(
@@ -101,17 +80,26 @@ export const loginUser = async (
       return;
     }
 
-    const token = jwt.sign(
-      {
-        id: user.id,
-        username: user.username,
-        role: user.role,
-      },
-      process.env.JWT_SECRET as string,
-      {
-        expiresIn: "1d",
-      }
-    );
+    if (user.role !== "ADMIN") {
+      res.status(403).json({
+        success: false,
+        message: "Administrator access is required",
+      });
+      return;
+    }
+
+  const token = jwt.sign(
+  {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    token_version: user.token_version,
+  },
+  JWT_SECRET,
+  {
+    expiresIn: "1d",
+  }
+);
 
     res.status(200).json({
       success: true,
@@ -145,6 +133,9 @@ export const getCurrentUser = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
+  let client: PoolClient | undefined;
+  let transactionStarted = false;
+
   try {
     if (!req.user?.id) {
       res.status(401).json({
@@ -206,6 +197,9 @@ export const changePassword = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
+  let client: PoolClient | undefined;
+  let transactionStarted = false;
+
   try {
     if (!req.user?.id) {
       res.status(401).json({
@@ -335,12 +329,18 @@ export const changePassword = async (
       );
 
     /*
-     * Save new password.
+     * Save new password and audit atomically.
      */
-    await pool.query(
+    client = await pool.connect();
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    await client.query(
       `
       UPDATE users
-      SET password_hash = $1
+      SET
+      password_hash = $1,
+      token_version = token_version + 1
       WHERE id = $2
       `,
       [
@@ -349,18 +349,84 @@ export const changePassword = async (
       ]
     );
 
+    await insertAuditLogInTransaction(client, {
+      userId: req.user.id,
+      action: "PASSWORD_CHANGE",
+      module: "AUTH",
+      recordId: req.user.id,
+      details: { event: "self_password_change" },
+    });
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
     res.status(200).json({
       success: true,
       message:
         "Password changed successfully",
     });
   } catch (error) {
+    if (transactionStarted && client) {
+      await client.query("ROLLBACK").catch((rollbackError) => {
+        console.error("Password change rollback failed:", rollbackError);
+      });
+    }
     console.error(error);
 
     res.status(500).json({
       success: false,
       message:
         "Failed to change password",
+    });
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+};
+
+export const logoutUser = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    if (!req.user?.id) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+      return;
+    }
+
+    const result = await pool.query(
+      `
+      UPDATE users
+      SET token_version = token_version + 1
+      WHERE id = $1
+        AND role = 'ADMIN'
+      RETURNING id, token_version
+      `,
+      [req.user.id]
+    );
+
+    if (result.rowCount === 0) {
+      res.status(401).json({
+        success: false,
+        message: "User account not found",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Logged out successfully",
+    });
+  } catch (error) {
+    console.error("Logout failed:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to log out",
     });
   }
 };

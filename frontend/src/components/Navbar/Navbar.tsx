@@ -20,16 +20,38 @@ import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
 import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 import AccessTimeOutlinedIcon from "@mui/icons-material/AccessTimeOutlined";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
+import MenuIcon from "@mui/icons-material/Menu";
 
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
+import { DRAWER_WIDTH } from "../Sidebar/Sidebar";
 
 import {
   getNotifications,
   type NotificationItem,
 } from "../../services/notificationService";
 
-const Navbar = () => {
+interface NavbarProps {
+  onMenuClick?: () => void;
+}
+
+const Navbar = ({ onMenuClick }: NavbarProps) => {
   const navigate = useNavigate();
+  const { user, logout } = useAuth();
+  const isAdmin = user?.role === "ADMIN";
+
+  const displayName = user?.full_name?.trim() || user?.username || "User";
+  const displayRole =
+    user?.role === "ADMIN"
+      ? "Administrator"
+      : user?.role || "Staff";
+  const avatarInitials =
+    displayName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() || "")
+      .join("") || "U";
 
   const [notifications, setNotifications] =
     useState<NotificationItem[]>([]);
@@ -50,6 +72,11 @@ const Navbar = () => {
    */
 
   const fetchNotifications = async () => {
+    if (!isAdmin) {
+      setNotifications([]);
+      return;
+    }
+
     try {
       setLoadingNotifications(true);
 
@@ -82,8 +109,37 @@ const Navbar = () => {
    */
 
   useEffect(() => {
-    fetchNotifications();
-  }, []);
+    if (!isAdmin) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const loadNotifications = async () => {
+      try {
+        setLoadingNotifications(true);
+        const response = await getNotifications();
+        if (!cancelled) {
+          setNotifications(response.success ? response.data || [] : []);
+        }
+      } catch (error) {
+        console.error("Failed to fetch notifications:", error);
+        if (!cancelled) {
+          setNotifications([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingNotifications(false);
+        }
+      }
+    };
+
+    void loadNotifications();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
 
   /*
    * ---------------------------------------------------------
@@ -209,12 +265,9 @@ const Navbar = () => {
    * ---------------------------------------------------------
    */
 
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-
+  const handleLogout = async () => {
+    await logout();
     setProfileOpen(false);
-
     navigate("/");
   };
 
@@ -256,38 +309,42 @@ const Navbar = () => {
       position="fixed"
       elevation={0}
       sx={{
-        bgcolor:
-          "rgba(169, 180, 190, 0.8)",
-
-        backdropFilter:
-          "blur(12px)",
-
-        color: "#484c53",
-
+        bgcolor: "#FFFFFF",
+        color: "#263746",
         width: {
-          md: "calc(100% - 240px)",
+          md: `calc(100% - ${DRAWER_WIDTH}px)`,
           xs: "100%",
         },
-
         ml: {
-          md: "240px",
+          md: `${DRAWER_WIDTH}px`,
           xs: 0,
         },
-
-        borderBottom: "none",
-
-        zIndex: (
-          theme
-        ) =>
-          theme.zIndex.drawer +
-          1,
+        borderRadius: 0,
+        border: "none",
+        borderBottom: "1px solid #E2E8F0",
+        zIndex: (theme) => theme.zIndex.drawer + 1,
       }}
     >
       <Toolbar
         sx={{
           minHeight: "64px",
+          px: { xs: 2, sm: 3 },
         }}
       >
+        <IconButton
+          color="inherit"
+          aria-label="open navigation menu"
+          edge="start"
+          onClick={onMenuClick}
+          sx={{
+            display: { xs: "inline-flex", md: "none" },
+            mr: 1.5,
+            color: "#123B50",
+          }}
+        >
+          <MenuIcon />
+        </IconButton>
+
         {/* =================================================
             BRAND
         ================================================= */}
@@ -301,7 +358,8 @@ const Navbar = () => {
             variant="h6"
             sx={{
               fontWeight: 700,
-              color: "#0F766E",
+              color: "#123B50",
+              lineHeight: 1.2,
             }}
           >
             StaffCore
@@ -310,8 +368,9 @@ const Navbar = () => {
           <Typography
             variant="body2"
             sx={{
-              color: "#6B7280",
+              color: "#5A6B7B",
               fontWeight: 500,
+              fontSize: "0.75rem",
             }}
           >
             Workforce Management System
@@ -319,9 +378,10 @@ const Navbar = () => {
         </Box>
 
         {/* =================================================
-            NOTIFICATION BUTTON
+            NOTIFICATION BUTTON (ADMIN ONLY)
         ================================================= */}
 
+        {isAdmin && (
         <Box
           sx={{
             position: "relative",
@@ -873,6 +933,7 @@ const Navbar = () => {
             </ClickAwayListener>
           )}
         </Box>
+        )}
 
         {/* =================================================
             PROFILE
@@ -904,32 +965,36 @@ const Navbar = () => {
           >
             <Avatar
               sx={{
-                bgcolor: "#0F766E",
-                width: 40,
-                height: 40,
+                bgcolor: "#087F75",
+                color: "#FFFFFF",
+                width: 38,
+                height: 38,
+                fontSize: "0.875rem",
+                fontWeight: 600,
               }}
             >
-              A
+              {avatarInitials}
             </Avatar>
 
-            <Box>
+            <Box sx={{ display: { xs: "none", sm: "block" } }}>
               <Typography
                 variant="body2"
                 sx={{
                   fontWeight: 600,
+                  color: "#263746",
                   lineHeight: 1.2,
                 }}
               >
-                Admin
+                {displayName}
               </Typography>
 
               <Typography
                 variant="caption"
                 sx={{
-                  color: "#6B7280",
+                  color: "#5A6B7B",
                 }}
               >
-                Administrator
+                {displayRole}
               </Typography>
             </Box>
           </Box>

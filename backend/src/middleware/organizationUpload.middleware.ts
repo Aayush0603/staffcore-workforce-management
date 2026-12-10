@@ -1,67 +1,28 @@
+
 import multer from "multer";
-import path from "path";
-import fs from "fs";
 
-const storage =
-  multer.diskStorage({
+const allowedMimeTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
 
-    destination: (
-      req,
-      file,
-      cb
-    ) => {
-
-      const folder =
-        req.params.type as string;
-
-      const uploadPath =
-        path.join(
-          process.cwd(),
-          "uploads",
-          "organization",
-          folder
-        );
-
-      if (
-        !fs.existsSync(
-          uploadPath
-        )
-      ) {
-
-        fs.mkdirSync(
-          uploadPath,
-          {
-            recursive: true,
-          }
-        );
-      }
-
-      cb(
-        null,
-        uploadPath
+export const organizationUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+    files: 1,
+  },
+  fileFilter: (_req, file, callback) => {
+    if (!allowedMimeTypes.has(file.mimetype)) {
+      callback(
+        new Error(
+          "Unsupported image type. Use JPEG, PNG, or WebP.",
+        ),
       );
-    },
+      return;
+    }
 
-    filename: (
-      req,
-      file,
-      cb
-    ) => {
-
-      cb(
-        null,
-        Date.now() +
-          "-" +
-          file.originalname
-      );
-    },
-  });
-
-export const organizationUpload =
-  multer({
-    storage,
-    limits: {
-      fileSize:
-        5 * 1024 * 1024,
-    },
-  });
+    callback(null, true);
+  },
+});

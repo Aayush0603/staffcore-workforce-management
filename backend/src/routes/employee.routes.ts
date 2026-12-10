@@ -12,7 +12,7 @@ import { authorizeRoles } from "../middleware/role.middleware";
 
 const router = Router();
 
-router.get("/", authenticateToken, getEmployees);
+router.get("/", authenticateToken, authorizeRoles("ADMIN"), getEmployees);
 router.post(
   "/",
   authenticateToken,
@@ -20,7 +20,12 @@ router.post(
   createEmployee
 );
 
-router.get("/:id", authenticateToken, getEmployeeById);
+router.get(
+  "/:id",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  getEmployeeById
+);
 
 router.put(
   "/:id",

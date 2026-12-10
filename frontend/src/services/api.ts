@@ -1,3 +1,4 @@
+
 import axios from "axios";
 
 const API_URL =
@@ -16,5 +17,29 @@ api.interceptors.request.use((config) => {
 
   return config;
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const requestUrl = String(error?.config?.url ?? "");
+
+    const normalizedUrl = requestUrl.replace(/\/+$/, "");
+    const isAuthEntryOrExitRequest =
+      normalizedUrl.endsWith("/auth/login") ||
+      normalizedUrl.endsWith("/auth/logout");
+
+    if (status === 401 && !isAuthEntryOrExitRequest) {
+      localStorage.removeItem("token");
+      localStorage.removeItem("user");
+
+      if (window.location.pathname !== "/") {
+        window.location.assign("/");
+      }
+    }
+
+    return Promise.reject(error);
+  }
+);
 
 export default api;
