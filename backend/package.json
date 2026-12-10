@@ -6,7 +6,20 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.js",
+    "typecheck:integration": "tsc --project tsconfig.integration.json",
+    "migrate": "ts-node scripts/migrate.ts",
+    "migrate:ping": "ts-node scripts/migrate.ts ping",
+    "migrate:status": "ts-node scripts/migrate.ts status",
+    "migrate:up": "ts-node scripts/migrate.ts up",
+    "migrate:down": "ts-node scripts/migrate.ts down",
+    "migrate:adopt": "ts-node scripts/migrate.ts adopt",
+    "migrate:verify": "ts-node scripts/migrate.ts verify"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   },
   "keywords": [],
   "author": "",
@@ -18,8 +31,10 @@
     "dotenv": "^17.4.2",
     "exceljs": "^4.4.0",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.5",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.1.1",
+    "node-pg-migrate": "^7.9.1",
     "odbc": "^2.5.0",
     "pdfkit": "^0.18.0",
     "pg": "^8.21.0",
@@ -35,8 +50,13 @@
     "@types/node": "^25.9.1",
     "@types/pdfkit": "^0.17.6",
     "@types/pg": "^8.20.0",
+    "@types/supertest": "^7.2.1",
     "@types/uuid": "^10.0.0",
+    "dotenv-cli": "^7.4.4",
+    "supertest": "^7.3.1",
+    "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "^5.0.4"
   }
 }
