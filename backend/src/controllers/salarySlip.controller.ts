@@ -105,12 +105,30 @@ WHERE p.id = $1
      *   If payroll is already FINALIZED, it is immediately available without completed-month restriction.
      *   If not yet FINALIZED, completed payroll month check applies.
      */
-    if (!authUser || authUser.role !== "ADMIN") {
+       const isAdmin = authUser?.role === "ADMIN";
+       const isEmployee = authUser?.role === "EMPLOYEE";
+
+    if (!isAdmin && !isEmployee) {
       res.status(403).json({
         success: false,
         message: "Forbidden: Insufficient privileges",
       });
       return;
+    }
+
+    // Employees can access only their own finalized salary slips.
+    if (isEmployee) {
+      const ownsPayroll =
+        authUser?.employee_id != null &&
+        Number(authUser.employee_id) === Number(payroll.employee_id);
+
+      if (!ownsPayroll || payroll.status !== "FINALIZED") {
+        res.status(403).json({
+          success: false,
+          message: "Forbidden: Salary slip access denied",
+        });
+        return;
+      }
     }
 
     if (

@@ -12,7 +12,7 @@ const router = Router();
 router.get(
   "/download/:id",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  authorizeRoles("ADMIN", "EMPLOYEE"),
   downloadSalarySlip
 );
 

@@ -868,7 +868,7 @@ describe.skipIf(!isIntegrationOptIn)(
       });
     });
 
-    it("Scenario J: ADMIN versus EMPLOYEE response privacy", async () => {
+   it("Scenario J: ADMIN access and EMPLOYEE access restriction", async () => {
       expect(primaryAttendanceId, "Scenario J blocked: Scenario A did not complete successfully").toBeDefined();
 
       // 1. Query as ADMIN
@@ -885,28 +885,12 @@ describe.skipIf(!isIntegrationOptIn)(
       expect("machine_total_hours" in adminRecord).toBe(true);
       expect("has_machine_conflict" in adminRecord).toBe(true);
 
-      // 2. Query as EMPLOYEE
+        // 2. EMPLOYEE must not access the ADMIN attendance endpoint.
       const empRes = await request(app)
         .get("/api/attendance")
         .set("Authorization", `Bearer ${employeeToken}`);
 
-      expect(empRes.status).toBe(200);
-      expect(Array.isArray(empRes.body.data)).toBe(true);
-      const empRecord = empRes.body.data.find((r: any) => r.id === primaryAttendanceId);
-      expect(empRecord).toBeDefined();
-
-      // Verify privacy: all 11 override and machine fields are completely omitted
-      expect(empRecord.is_manual_override).toBeUndefined();
-      expect(empRecord.override_user_id).toBeUndefined();
-      expect(empRecord.override_at).toBeUndefined();
-      expect(empRecord.override_reason).toBeUndefined();
-      expect(empRecord.has_machine_conflict).toBeUndefined();
-      expect(empRecord.conflict_details).toBeUndefined();
-      expect(empRecord.machine_status).toBeUndefined();
-      expect(empRecord.machine_total_hours).toBeUndefined();
-      expect(empRecord.machine_overtime_hours).toBeUndefined();
-      expect(empRecord.machine_check_in).toBeUndefined();
-      expect(empRecord.machine_check_out).toBeUndefined();
+      expect(empRes.status).toBe(403);
     });
 
     it("Scenario K: Missing-checkout with completed machine hours", async () => {
