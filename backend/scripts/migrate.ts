@@ -1152,8 +1152,85 @@ async function verifyMigration006Schema(
   return errors.length === errStart;
 }
 
-// ================================================================
-// MIGRATION 004 SPECIFICATION AUDIT VALIDATORS
+export async function verifyMigration008Schema(
+  client: Client,
+  hasMigration008: boolean,
+  errors: string[]
+): Promise<boolean> {
+  const errStart = errors.length;
+
+  const colRes = await client.query<{
+    data_type: string;
+    numeric_precision: number | string | null;
+    numeric_scale: number | string | null;
+    is_nullable: string;
+    column_default: string | null;
+  }>(
+    `SELECT data_type, numeric_precision, numeric_scale, is_nullable, column_default
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = 'payroll'
+       AND column_name = 'payable_overtime_hours'`
+  );
+
+  if (!hasMigration008) {
+    if (colRes.rows.length > 0) {
+      errors.push("Column 'public.payroll.payable_overtime_hours' exists, but migration 008 is not recorded in pgmigrations.");
+    }
+    return errors.length === errStart;
+  }
+
+  if (colRes.rows.length === 0) {
+    errors.push("Migration 008 missing column 'public.payroll.payable_overtime_hours'.");
+    return false;
+  }
+
+  const col = colRes.rows[0];
+  if (col.data_type !== 'numeric') {
+    errors.push(`Migration 008 'public.payroll.payable_overtime_hours' expected data_type 'numeric', found '${col.data_type}'.`);
+  }
+  if (Number(col.numeric_precision) !== 10) {
+    errors.push(`Migration 008 'public.payroll.payable_overtime_hours' expected precision 10, found ${col.numeric_precision}.`);
+  }
+  if (Number(col.numeric_scale) !== 2) {
+    errors.push(`Migration 008 'public.payroll.payable_overtime_hours' expected scale 2, found ${col.numeric_scale}.`);
+  }
+  if (col.is_nullable !== 'YES') {
+    errors.push(`Migration 008 'public.payroll.payable_overtime_hours' expected is_nullable 'YES', found '${col.is_nullable}'.`);
+  }
+  if (col.column_default !== null) {
+    errors.push(`Migration 008 'public.payroll.payable_overtime_hours' expected default NULL, found '${col.column_default}'.`);
+  }
+
+  return errors.length === errStart;
+}
+
+export function computeColumnCountSummary(input: {
+  totalAppColumns: number;
+  hasTokenVersion: boolean;
+  hasMigration003: boolean;
+  overrideColumnsCount: number;
+  hasMigration005: boolean;
+  m005BaselineAddedColsCount: number;
+  hasMigration008: boolean;
+  m008AddedColsCount: number;
+}): { baselineColumnsCount: number; expectedTotalColumns: number } {
+  const baselineColumnsCount =
+    input.totalAppColumns -
+    (input.hasTokenVersion ? 1 : 0) -
+    input.overrideColumnsCount -
+    input.m005BaselineAddedColsCount -
+    input.m008AddedColsCount;
+
+  const expectedTotalColumns =
+    249 +
+    (input.hasTokenVersion ? 1 : 0) +
+    (input.hasMigration003 ? 12 : input.overrideColumnsCount) +
+    (input.hasMigration005 ? 6 : input.m005BaselineAddedColsCount) +
+    (input.hasMigration008 ? 1 : 0);
+
+  return { baselineColumnsCount, expectedTotalColumns };
+}
 // ================================================================
 
 // Helper: Strip outer balanced parentheses from an expression
@@ -1512,6 +1589,7 @@ async function run(): Promise<void> {
       const hasMigration004 = historyRes.rows.some((r) => r.name.includes('004_attendance_processing_jobs'));
       const hasMigration005 = historyRes.rows.some((r) => r.name.includes('005_workforce_scheduling_and_foundations'));
       const hasMigration006 = historyRes.rows.some((r) => r.name.includes('006_individual_payroll_finalization'));
+      const hasMigration008 = historyRes.rows.some((r) => r.name.includes('008_payroll_payable_overtime_hours'));
 
       if (hasMigration004 && !hasMigration003) {
         errors.push("Migration history records '004_attendance_processing_jobs', but '003_attendance_manual_override_protection' is missing.");
@@ -1580,9 +1658,9 @@ async function run(): Promise<void> {
         errors.push(`Found unexpected table(s) in schema 'public': ${unexpectedTables.join(', ')}.`);
       }
 
-      // 3. Execute Baseline Structural Verification Engine (migration-aware for 005)
+      // 3. Execute Baseline Structural Verification Engine (migration-aware for 005 & 008)
       console.log('[MIGRATE] 2. Verifying database structure against baseline manifest...');
-      const structResult = await verifyDatabaseStructure(client, { hasMigration005 });
+      const structResult = await verifyDatabaseStructure(client, { hasMigration005, hasMigration008 });
       if (!structResult.success) {
         structResult.discrepancies.forEach((d) => errors.push(d));
       }
@@ -2478,6 +2556,9 @@ async function run(): Promise<void> {
       console.log('[MIGRATE] 3e. Independently verifying Migration 006 payroll finalization constraint & index...');
       const migration006Valid = await verifyMigration006Schema(client, hasMigration006, errors);
 
+      console.log('[MIGRATE] 3f. Independently verifying Migration 008 payroll payable_overtime_hours column...');
+      const migration008Valid = await verifyMigration008Schema(client, hasMigration008, errors);
+
       // 5. Independently Count Columns Across 25 Baseline Tables
       console.log('[MIGRATE] 4. Counting actual columns across baseline tables...');
       const m005AddedColsRes = await client.query<{ count: string }>(
@@ -2496,6 +2577,20 @@ async function run(): Promise<void> {
       );
       const m005BaselineAddedColsCount = parseInt(m005AddedColsRes.rows[0]?.count || '0', 10);
 
+      const m008AddedColsRes = await client.query<{ count: string }>(
+        `SELECT count(*)::text AS count
+         FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p')
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+           AND c.relname = 'payroll'
+           AND a.attname = 'payable_overtime_hours';`
+      );
+      const m008AddedColsCount = parseInt(m008AddedColsRes.rows[0]?.count || '0', 10);
+
       const colsRes = await client.query<{ total_app_columns: string }>(
         `SELECT count(*)::text AS total_app_columns
          FROM pg_attribute a
@@ -2509,17 +2604,21 @@ async function run(): Promise<void> {
         [expectedBaselineTables]
       );
       const totalAppColumns = parseInt(colsRes.rows[0]?.total_app_columns || '0', 10);
-      const baselineColumnsCount = totalAppColumns - (tvRes.rows.length > 0 ? 1 : 0) - overrideColumnsCount - m005BaselineAddedColsCount;
+      const { baselineColumnsCount, expectedTotalColumns } = computeColumnCountSummary({
+        totalAppColumns,
+        hasTokenVersion: tvRes.rows.length > 0,
+        hasMigration003,
+        overrideColumnsCount,
+        hasMigration005,
+        m005BaselineAddedColsCount,
+        hasMigration008,
+        m008AddedColsCount,
+      });
 
       if (baselineColumnsCount !== 249) {
         errors.push(`Expected 249 baseline columns across 25 tables, but counted ${baselineColumnsCount}.`);
       }
 
-      const expectedTotalColumns =
-        249 +
-        (tvRes.rows.length > 0 ? 1 : 0) +
-        (hasMigration003 ? 12 : overrideColumnsCount) +
-        (hasMigration005 ? 6 : m005BaselineAddedColsCount);
       if (totalAppColumns !== expectedTotalColumns) {
         errors.push(`Expected ${expectedTotalColumns} total columns across 25 tables, but counted ${totalAppColumns}.`);
       }
@@ -2531,6 +2630,7 @@ async function run(): Promise<void> {
       console.log(`Migration History   : ${errors.every((e) => !e.toLowerCase().includes('migration')) ? `PASSED (${historyRes.rows.length}/${expectedMigrationCount} sequential)` : 'FAILED'}`);
       console.log(`Tables Verified     : ${structResult.tablesVerified} / 25`);
       console.log(`Baseline Columns    : ${baselineColumnsCount} / 249`);
+      console.log(`Total Columns       : ${totalAppColumns} / ${expectedTotalColumns}`);
       console.log(`users.token_version : ${tokenVersionValid ? 'PASSED (INTEGER NOT NULL DEFAULT 0)' : 'FAILED'}`);
       if (hasMigration003 || overrideColumnsCount > 0) {
         console.log(`attendance override : ${overrideSchemaValid ? 'PASSED (12 columns + partial index)' : `FAILED (${overrideColumnsCount}/12 columns)`}`);
@@ -2543,6 +2643,9 @@ async function run(): Promise<void> {
       }
       if (hasMigration006) {
         console.log(`migration 006       : ${migration006Valid ? 'PASSED (chk_payroll_status + idx_payroll_employee_status)' : 'FAILED'}`);
+      }
+      if (hasMigration008) {
+        console.log(`migration 008       : ${migration008Valid ? 'PASSED (public.payroll.payable_overtime_hours numeric(10,2) NULL)' : 'FAILED'}`);
       }
       console.log(`Total Table Columns : ${totalAppColumns} / ${expectedTotalColumns}`);
       console.log(`Constraints Checked : ${structResult.constraintsVerified} (PKs, FKs, Unique, Check)`);

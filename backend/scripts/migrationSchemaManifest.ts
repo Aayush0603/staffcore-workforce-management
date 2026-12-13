@@ -78,6 +78,7 @@ export const EXPECTED_BASELINE_TRIGGERS: string[] = [];
 
 export interface VerifyDatabaseStructureOptions {
   hasMigration005?: boolean;
+  hasMigration008?: boolean;
 }
 
 export const MIGRATION_005_ADDITIVE_COLUMNS: DocumentedAdditiveColumn[] = [
@@ -151,6 +152,19 @@ export const EXPECTED_MIGRATION_005_TRIGGERS: readonly { name: string; tableName
 
 export const MIGRATION_005_USERS_ROLE_CHECK_DEF =
   "CHECK (((role)::text = ANY (ARRAY[('ADMIN'::character varying)::text, ('EMPLOYEE'::character varying)::text])))";
+
+export const MIGRATION_008_ADDITIVE_COLUMNS: DocumentedAdditiveColumn[] = [
+  {
+    name: 'payable_overtime_hours',
+    tableName: 'payroll',
+    compatibleCategories: ['numeric'],
+    numericPrecision: 10,
+    numericScale: 2,
+    isNullable: true,
+    introducedBy: '008_payroll_payable_overtime_hours.sql',
+    description: 'Eligible payable overtime hours separate from actual worked overtime_hours.',
+  },
+];
 
 /**
  * Documented additive columns that may exist on adopted databases prior to running subsequent migrations.
@@ -2867,6 +2881,11 @@ export async function verifyDatabaseStructure(
   }
   if (options.hasMigration005) {
     for (const ac of MIGRATION_005_ADDITIVE_COLUMNS) {
+      additiveColsMap.set(`${ac.tableName}.${ac.name}`, ac);
+    }
+  }
+  if (options.hasMigration008) {
+    for (const ac of MIGRATION_008_ADDITIVE_COLUMNS) {
       additiveColsMap.set(`${ac.tableName}.${ac.name}`, ac);
     }
   }

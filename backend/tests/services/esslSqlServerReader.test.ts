@@ -35,9 +35,7 @@ const cursor: SqlServerCursor = {
 
 const validRow = {
   EmployeeCode: "EMP011",
-  LogDateTime: new Date(
-    "2026-10-12T02:00:00.000Z",
-  ),
+  LogDateTime: "2026-10-12 07:30:00.000",
   Direction: "IN",
 };
 
@@ -81,6 +79,7 @@ describe("eSSL SQL Server reader", () => {
     const sql = String(mockQuery.mock.calls[0][0]);
 
     expect(sql).toContain("FROM dbo.Atten");
+    expect(sql).toContain("CONVERT(VARCHAR(23), LogDateTime, 121) AS LogDateTime");
     expect(sql).not.toContain("WHERE");
     expect(sql).toContain("ORDER BY");
     expect(sql).toContain("LogDateTime ASC");
@@ -110,10 +109,65 @@ describe("eSSL SQL Server reader", () => {
     expect(sql).toContain("EmployeeCode > ?");
 
     expect(parameters).toEqual([
-      cursor.lastLogDateTime,
-      cursor.lastLogDateTime,
+      "2026-10-12 07:00:00.000",
+      "2026-10-12 07:00:00.000",
       cursor.lastEmployeeCode,
     ]);
+  });
+
+  it("converts IST wall-clock string and ODBC component object to exact UTC instant", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        EmployeeCode: "EMP011",
+        LogDateTime: "2026-10-12 07:30:00",
+        Direction: "IN",
+      },
+      {
+        EmployeeCode: "EMP012",
+        LogDateTime: {
+          year: 2026,
+          month: 10,
+          day: 12,
+          hour: 7,
+          minute: 30,
+          second: 0,
+        },
+        Direction: "OUT",
+      },
+    ]);
+
+    const result = await readWithMocks();
+
+    expect(result[0].punchTime.toISOString()).toBe("2026-10-12T02:00:00.000Z");
+    expect(result[1].punchTime.toISOString()).toBe("2026-10-12T02:00:00.000Z");
+  });
+
+  it("rejects raw Date objects from ODBC to prevent host timezone distortion", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        ...validRow,
+        LogDateTime: new Date("2026-10-12T02:00:00.000Z"),
+      },
+    ]);
+
+    await expect(readWithMocks()).rejects.toThrow(
+      /Invalid LogDateTime received from dbo\.Atten/,
+    );
+    expect(mockClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects impossible calendar dates in LogDateTime", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        ...validRow,
+        LogDateTime: "2026-02-30 10:00:00",
+      },
+    ]);
+
+    await expect(readWithMocks()).rejects.toThrow(
+      /Invalid LogDateTime received from dbo\.Atten/,
+    );
+    expect(mockClose).toHaveBeenCalledTimes(1);
   });
 
   it("converts employee code, timestamp, and direction to expected types", async () => {

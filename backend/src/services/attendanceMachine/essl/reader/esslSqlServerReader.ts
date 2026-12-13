@@ -1,4 +1,22 @@
 
+import { formatSqlServerTimestampToIST } from "../../agent/agentTimestamp";
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+function formatIstSqlServerDatetime(date: Date): string {
+  const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+  const istDate = new Date(date.getTime() + IST_OFFSET_MS);
+
+  const datePart = `${pad(istDate.getUTCFullYear(), 4)}-${pad(
+    istDate.getUTCMonth() + 1,
+  )}-${pad(istDate.getUTCDate())}`;
+  const timePart = `${pad(istDate.getUTCHours())}:${pad(
+    istDate.getUTCMinutes(),
+  )}:${pad(istDate.getUTCSeconds())}.${pad(istDate.getUTCMilliseconds(), 3)}`;
+
+  return `${datePart} ${timePart}`;
+}
+
 export interface SqlServerPunch {
   employeeCode: string;
   punchTime: Date;
@@ -106,16 +124,23 @@ export async function readSqlServerPunches(
           )
       `;
 
+      const cursorLogDateTimeIst = formatIstSqlServerDatetime(
+        cursor.lastLogDateTime,
+      );
+
       parameters.push(
-        cursor.lastLogDateTime,
-        cursor.lastLogDateTime,
+        cursorLogDateTimeIst,
+        cursorLogDateTimeIst,
         cursor.lastEmployeeCode,
       );
 
       console.log("");
       console.log("SQL Server cursor:");
       console.log(
-        `Last LogDateTime: ${cursor.lastLogDateTime.toISOString()}`,
+        `Last LogDateTime (UTC): ${cursor.lastLogDateTime.toISOString()}`,
+      );
+      console.log(
+        `Last LogDateTime (IST): ${cursorLogDateTimeIst}`,
       );
       console.log(
         `Last EmployeeCode: ${cursor.lastEmployeeCode}`,
@@ -129,7 +154,7 @@ export async function readSqlServerPunches(
     const query = `
       SELECT
         EmployeeCode,
-        LogDateTime,
+        CONVERT(VARCHAR(23), LogDateTime, 121) AS LogDateTime,
         Direction
       FROM dbo.Atten
       ${whereClause}
@@ -175,7 +200,16 @@ export async function readSqlServerPunches(
         );
       }
 
-      const punchTime = new Date(row.LogDateTime);
+      let punchTime: Date;
+      try {
+        const istIsoString = formatSqlServerTimestampToIST(row.LogDateTime);
+        punchTime = new Date(istIsoString);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Invalid LogDateTime received from dbo.Atten: ${row.LogDateTime} (${detail})`,
+        );
+      }
 
       if (Number.isNaN(punchTime.getTime())) {
         throw new Error(
