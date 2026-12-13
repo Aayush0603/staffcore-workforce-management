@@ -620,7 +620,7 @@ describe.skipIf(!isPayrollIntegrationOptIn)(
     });
 
     describe("D. Salary Slip Access Authorization", () => {
-      it("D1. Enforces employee ownership and FINALIZED status on salary slip download", async () => {
+      it("D1. Enforces ADMIN-only salary slip download and rejects EMPLOYEE role", async () => {
         // Employee downloading another employee's slip -> 403
         const otherSlipRes = await request(app)
           .get(`/api/salary-slip/download/${empCleanPayrollId}`)
@@ -633,12 +633,11 @@ describe.skipIf(!isPayrollIntegrationOptIn)(
           .set("Authorization", `Bearer ${empAdjustToken}`);
         expect(draftSlipRes.status).toBe(403);
 
-        // Employee downloading own FINALIZED slip -> 200 PDF
+        // Employee downloading own FINALIZED slip -> 403 (ADMIN-only policy)
         const ownFinalRes = await request(app)
           .get(`/api/salary-slip/download/${empCleanPayrollId}`)
           .set("Authorization", `Bearer ${empCleanToken}`);
-        expect(ownFinalRes.status).toBe(200);
-        expect(ownFinalRes.headers["content-type"]).toContain("application/pdf");
+        expect(ownFinalRes.status).toBe(403);
 
         // Admin downloading historical GENERATED and FINALIZED slips -> 200 PDF
         const adminDraftHistRes = await request(app)

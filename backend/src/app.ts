@@ -25,6 +25,7 @@ import attendanceMachineRoutes from "./routes/attendanceMachine.routes";
 import userRoutes from "./routes/user.routes";
 import auditLogRoutes from "./routes/auditLog.routes";
 import dailyDutyRoutes from "./routes/dailyDuty.routes";
+import employeeCategoryRoutes from "./routes/employeeCategory.routes";
 
 
 
@@ -60,6 +61,7 @@ app.use("/api/attendance-machine", attendanceMachineRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/audit-logs", auditLogRoutes);
 app.use("/api/daily-duties", dailyDutyRoutes);
+app.use("/api/employee-categories", employeeCategoryRoutes);
 
 
 app.use(

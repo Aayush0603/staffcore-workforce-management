@@ -31,7 +31,8 @@ const resolveEmployeeShiftForDate = async (
       s.shift_name,
       s.start_time,
       s.end_time,
-      s.required_hours
+      s.required_hours,
+      s.overtime_allowed
     FROM employee_daily_duties edd
     JOIN shifts s
       ON edd.shift_id = s.id
@@ -62,6 +63,7 @@ const resolveEmployeeShiftForDate = async (
         startTime: String(row.start_time),
         endTime: String(row.end_time),
         requiredHours: Number(row.required_hours),
+        overtimeAllowed: row.overtime_allowed === true,
       },
       message: "Employee daily-duty shift resolved successfully.",
     };
@@ -77,7 +79,8 @@ const resolveEmployeeShiftForDate = async (
       s.shift_name,
       s.start_time,
       s.end_time,
-      s.required_hours
+      s.required_hours,
+      s.overtime_allowed
     FROM employee_shift_assignments esa
     JOIN shifts s
       ON esa.shift_id = s.id
@@ -124,6 +127,7 @@ const resolveEmployeeShiftForDate = async (
       startTime: String(row.start_time),
       endTime: String(row.end_time),
       requiredHours: Number(row.required_hours),
+      overtimeAllowed: row.overtime_allowed === true,
     },
     message: "Employee regular shift resolved successfully.",
   };

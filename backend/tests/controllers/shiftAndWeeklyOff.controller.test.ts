@@ -88,7 +88,10 @@ describe("Task 3.4.3.3: Shifts Access Control", () => {
         success: true,
         data: expect.objectContaining({ employee_id: 205 }),
       });
-      expect(mockPoolQuery).toHaveBeenCalledWith(expect.any(String), [205]);
+      expect(mockPoolQuery).toHaveBeenCalledWith(expect.any(String), [
+        205,
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      ]);
     });
 
     it("rejects EMPLOYEE inspecting their own current shift with HTTP 403", async () => {
@@ -222,9 +225,10 @@ describe("Task 3.4.3.3: Shifts Access Control", () => {
         .mockResolvedValueOnce({}) // BEGIN
         .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 }) // SELECT id FROM employees WHERE id = $1 FOR UPDATE
         .mockResolvedValueOnce({ rows: [{ id: 2 }], rowCount: 1 }) // SELECT id FROM shifts WHERE id = $1
-        .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // SELECT duplicate
-        .mockResolvedValueOnce({ rowCount: 1 }) // UPDATE previous effective_to
-        .mockResolvedValueOnce({ rows: [{ id: 1, employee_id: 10, shift_id: 2, effective_from: "2026-11-20" }], rowCount: 1 }) // INSERT
+        .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // SELECT existing assignments FOR UPDATE
+        .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // SELECT affected payroll lock_periods
+        .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // SELECT finalized payroll check
+        .mockResolvedValueOnce({ rows: [{ id: 1, employee_id: 10, shift_id: 2, effective_from: "2026-11-20", effective_to: null }], rowCount: 1 }) // INSERT
         .mockResolvedValueOnce({ rowCount: 1 }) // UPDATE employees SET shift_id
         .mockResolvedValueOnce({}) // INSERT INTO audit_logs
         .mockResolvedValueOnce({}); // COMMIT

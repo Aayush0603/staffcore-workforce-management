@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "express";
 
-const { mockPoolQuery, mockPoolConnect, mockClientQuery, mockClientRelease } = vi.hoisted(() => ({
+const {
+  mockPoolQuery,
+  mockPoolConnect,
+  mockClientQuery,
+  mockClientRelease,
+  mockResolveOvertimeEligibility,
+} = vi.hoisted(() => ({
   mockPoolQuery: vi.fn(),
   mockPoolConnect: vi.fn(),
   mockClientQuery: vi.fn(),
   mockClientRelease: vi.fn(),
+  mockResolveOvertimeEligibility: vi.fn(),
 }));
 
 const mockClient = {
@@ -20,6 +27,10 @@ vi.mock("../../src/config/db", () => ({
   },
 }));
 
+vi.mock("../../src/services/overtimeEligibility.service", () => ({
+  resolveEmployeeOvertimeEligibilityWithClient: mockResolveOvertimeEligibility,
+}));
+
 import { finalizePayroll, generatePayroll, updatePayrollForEmployee } from "../../src/controllers/payroll.controller";
 
 describe("payroll controller", () => {
@@ -31,6 +42,13 @@ describe("payroll controller", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPoolConnect.mockResolvedValue(mockClient);
+    mockResolveOvertimeEligibility.mockResolvedValue({
+      eligible: true,
+      reason: "ELIGIBLE",
+      message: "Eligible",
+      shift: null,
+      category: null,
+    });
     statusMock = vi.fn().mockReturnThis();
     jsonMock = vi.fn().mockReturnThis();
     res = {
@@ -231,18 +249,21 @@ describe("payroll controller", () => {
         ],
       });
 
-      // 5. Attendance aggregation for employee 101
+      // 5. Attendance rows for employee 101 (20 PRESENT, 2 HALF_DAY, 1 PAID_LEAVE, 8h OT, 30m fine)
+      const emp101AttendanceRows = [
+        ...Array.from({ length: 20 }, (_, i) => ({
+          work_date: `2026-01-${String(i + 1).padStart(2, "0")}`,
+          status: "PRESENT",
+          overtime_hours: i === 0 ? 8 : 0,
+          fine_minutes: i === 0 ? 30 : 0,
+        })),
+        { work_date: "2026-01-21", status: "HALF_DAY", overtime_hours: 0, fine_minutes: 0 },
+        { work_date: "2026-01-22", status: "HALF_DAY", overtime_hours: 0, fine_minutes: 0 },
+        { work_date: "2026-01-23", status: "PAID_LEAVE", overtime_hours: 0, fine_minutes: 0 },
+      ];
       mockClientQuery.mockResolvedValueOnce({
-        rowCount: 1,
-        rows: [
-          {
-            present_days: 20,
-            half_days: 2,
-            paid_leaves: 1,
-            overtime_hours: 8,
-            fine_minutes: 30,
-          },
-        ],
+        rowCount: emp101AttendanceRows.length,
+        rows: emp101AttendanceRows,
       });
 
       // 6. INSERT payroll
@@ -263,13 +284,15 @@ describe("payroll controller", () => {
         }),
       );
 
-      // Verify salary structure query passed month-end date for historical month (Jan 2026 -> 2026-01-31)
+      // Verify salary structure query passed month-start date (Jan 2026 -> 2026-01-01) without LIMIT 1
       const salaryCall = mockClientQuery.mock.calls.find((call) =>
         typeof call[0] === "string" && call[0].includes("FROM salary_structures"),
       );
       expect(salaryCall).toBeDefined();
       expect(salaryCall![0]).toContain("effective_from <= $2::date");
-      expect(salaryCall![1]).toEqual([101, "2026-01-31"]);
+      expect(salaryCall![0]).toContain("effective_to IS NULL");
+      expect(salaryCall![0]).not.toContain("LIMIT 1");
+      expect(salaryCall![1]).toEqual([101, "2026-01-01"]);
 
       const insertCall = mockClientQuery.mock.calls.find((call) =>
         typeof call[0] === "string" && call[0].includes("INSERT INTO payroll"),
@@ -277,7 +300,7 @@ describe("payroll controller", () => {
 
       expect(insertCall).toBeDefined();
       const params = insertCall![1];
-      expect(params).toHaveLength(32);
+      expect(params).toHaveLength(33);
 
       expect(params[0]).toBe(101);
       expect(params[1]).toBe(1);
@@ -541,18 +564,16 @@ describe("payroll controller", () => {
       // Payroll adjustments
       mockClientQuery.mockResolvedValueOnce({ rowCount: 0, rows: [] });
 
-      // Attendance aggregation: verify attendance query uses cutoffDate as upper bound ($3 and $5)
+      // Attendance rows: verify attendance query uses cutoffDate as upper bound ($3 and $5)
+      const cutoffAttendanceRows = Array.from({ length: 10 }, (_, i) => ({
+        work_date: `${currentYear}-${monthStr}-${String(i + 1).padStart(2, "0")}`,
+        status: "PRESENT",
+        overtime_hours: i === 0 ? 5 : 0,
+        fine_minutes: 0,
+      }));
       mockClientQuery.mockResolvedValueOnce({
-        rowCount: 1,
-        rows: [
-          {
-            present_days: 10,
-            half_days: 0,
-            paid_leaves: 0,
-            overtime_hours: 5,
-            fine_minutes: 0,
-          },
-        ],
+        rowCount: cutoffAttendanceRows.length,
+        rows: cutoffAttendanceRows,
       });
 
       // INSERT payroll
@@ -569,13 +590,15 @@ describe("payroll controller", () => {
         }),
       );
 
-      // Verify salary structure query passed cutoffDate as boundary ($2)
+      // Verify salary structure query passed month-start date ($2) while attendance uses cutoffDate
+      const currentMonthStart = `${currentYear}-${monthStr}-01`;
       const salaryCall = mockClientQuery.mock.calls.find((call) =>
         typeof call[0] === "string" && call[0].includes("FROM salary_structures"),
       );
       expect(salaryCall).toBeDefined();
       expect(salaryCall![0]).toContain("effective_from <= $2::date");
-      expect(salaryCall![1]).toEqual([201, cutoffDate]);
+      expect(salaryCall![0]).not.toContain("LIMIT 1");
+      expect(salaryCall![1]).toEqual([201, currentMonthStart]);
 
       // Verify attendance query passed cutoffDate as periodEndDateString ($3)
       const attendanceCall = mockClientQuery.mock.calls.find((call) =>
@@ -1019,6 +1042,7 @@ describe("payroll controller", () => {
       expect(sql).not.toMatch(/paid_leaves\s*=/);
       expect(sql).not.toMatch(/fine_minutes\s*=/);
       expect(sql).not.toMatch(/overtime_hours\s*=/);
+      expect(sql).not.toMatch(/payable_overtime_hours\s*=/);
       expect(sql).not.toMatch(/\bbasic\s*=/);
       expect(sql).not.toMatch(/\bhra\s*=/);
       expect(sql).not.toMatch(/\bother_allowance\s*=/);
@@ -1663,6 +1687,363 @@ describe("payroll controller", () => {
       );
       expect(mockClientQuery).toHaveBeenCalledWith("ROLLBACK");
       expect(mockClientRelease).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Batch 2B: overtime eligibility & payable_overtime_hours", () => {
+    function setupSingleEmployeeGen(
+      attendanceRows: Array<{ work_date: string; status: string; overtime_hours: unknown; fine_minutes: unknown }>,
+      employees = [
+        {
+          id: 101,
+          employee_code: "EMP101",
+          full_name: "Test Employee",
+          joining_date: "2025-01-01",
+          leaving_date: null,
+        },
+      ]
+    ) {
+      mockPoolQuery.mockResolvedValueOnce({ rowCount: employees.length, rows: employees });
+      mockClientQuery
+        .mockResolvedValueOnce({ command: "BEGIN" }) // BEGIN
+        .mockResolvedValueOnce({ rows: [] }) // SAVEPOINT sp_emp_0
+        .mockResolvedValueOnce({ rows: [] }) // advisory lock
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // duplicate payroll check
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{ basic_salary: "24800", hra: "0", allowance: "0", lic: "0", pf: "0", pt: "0", deduction: "0" }],
+        }) // salary structure
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // payroll_adjustments
+        .mockResolvedValueOnce({ rowCount: attendanceRows.length, rows: attendanceRows }) // attendance rows
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] }) // INSERT payroll
+        .mockResolvedValueOnce({ rows: [] }) // RELEASE SAVEPOINT sp_emp_0
+        .mockResolvedValueOnce({ rows: [] }) // audit log
+        .mockResolvedValueOnce({ command: "COMMIT" });
+    }
+
+    it("stores actual overtime_hours and payable_overtime_hours separately for eligible employee", async () => {
+      req = { user: { id: 1, role: "ADMIN" } as any, body: { month: 1, year: 2026 } };
+      setupSingleEmployeeGen([
+        { work_date: "2026-01-05", status: "PRESENT", overtime_hours: 8, fine_minutes: 0 },
+      ]);
+
+      await generatePayroll(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(201);
+      expect(mockResolveOvertimeEligibility).toHaveBeenCalledWith(mockClient, 101, "2026-01-05");
+      const insertCall = mockClientQuery.mock.calls.find(
+        (c) => typeof c[0] === "string" && c[0].includes("INSERT INTO payroll")
+      );
+      const params = insertCall![1];
+      expect(params[9]).toBe(8); // overtime_hours
+      expect(params[32]).toBe(8); // payable_overtime_hours
+      expect(params[13]).toBe(800); // 24800 / 31 / 8 * 8 = 800
+    });
+
+    it("stores actual overtime_hours > 0, payable_overtime_hours = 0, and system_overtime = 0 when ineligible", async () => {
+      req = { user: { id: 1, role: "ADMIN" } as any, body: { month: 1, year: 2026 } };
+      mockResolveOvertimeEligibility.mockResolvedValueOnce({
+        eligible: false,
+        reason: "CATEGORY_NOT_ELIGIBLE",
+        message: "Category ineligible",
+        shift: null,
+        category: null,
+      });
+      setupSingleEmployeeGen([
+        { work_date: "2026-01-06", status: "PRESENT", overtime_hours: 6.5, fine_minutes: 0 },
+      ]);
+
+      await generatePayroll(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(201);
+      const insertCall = mockClientQuery.mock.calls.find(
+        (c) => typeof c[0] === "string" && c[0].includes("INSERT INTO payroll")
+      );
+      const params = insertCall![1];
+      expect(params[9]).toBe(6.5); // overtime_hours preserved
+      expect(params[32]).toBe(0); // explicit non-NULL zero payable_overtime_hours
+      expect(params[13]).toBe(0); // system_overtime = 0
+    });
+
+    it("aggregates mixed eligible/ineligible days and ignores negative, NaN, and excluded statuses", async () => {
+      req = { user: { id: 1, role: "ADMIN" } as any, body: { month: 1, year: 2026 } };
+      mockResolveOvertimeEligibility
+        .mockResolvedValueOnce({ eligible: true, reason: "ELIGIBLE", message: "OK", shift: null, category: null })
+        .mockResolvedValueOnce({ eligible: false, reason: "SHIFT_NOT_ALLOWED", message: "No", shift: null, category: null });
+
+      setupSingleEmployeeGen([
+        { work_date: "2026-01-02", status: "PRESENT", overtime_hours: 3, fine_minutes: 0 },
+        { work_date: "2026-01-03", status: "PRESENT", overtime_hours: 5, fine_minutes: 0 },
+        { work_date: "2026-01-04", status: "PRESENT", overtime_hours: -2, fine_minutes: 0 },
+        { work_date: "2026-01-05", status: "PRESENT", overtime_hours: "NaN", fine_minutes: 0 },
+        { work_date: "2026-01-06", status: "MISSING_CHECKOUT", overtime_hours: 4, fine_minutes: 0 },
+        { work_date: "2026-01-07", status: "FUTURE", overtime_hours: 6, fine_minutes: 0 },
+        { work_date: "2026-01-08", status: "UNMARKED", overtime_hours: 7, fine_minutes: 0 },
+      ]);
+
+      await generatePayroll(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(201);
+      expect(mockResolveOvertimeEligibility).toHaveBeenNthCalledWith(1, mockClient, 101, "2026-01-02");
+      expect(mockResolveOvertimeEligibility).toHaveBeenNthCalledWith(2, mockClient, 101, "2026-01-03");
+      expect(mockResolveOvertimeEligibility).toHaveBeenCalledTimes(2);
+
+      const updateAttendanceCalls = mockClientQuery.mock.calls.filter(
+        (c) => typeof c[0] === "string" && /UPDATE\s+attendance/i.test(c[0])
+      );
+      expect(updateAttendanceCalls).toHaveLength(0);
+
+      const insertCall = mockClientQuery.mock.calls.find(
+        (c) => typeof c[0] === "string" && c[0].includes("INSERT INTO payroll")
+      );
+      const params = insertCall![1];
+      expect(params[9]).toBe(8); // actual = 3 + 5
+      expect(params[32]).toBe(3); // payable = 3 only
+      expect(params[13]).toBe(300); // 24800 / 31 / 8 * 3 = 300
+    });
+
+    it("rolls back only employee savepoint and skips employee on LOOKUP_ERROR", async () => {
+      req = { user: { id: 1, role: "ADMIN" } as any, body: { month: 1, year: 2026 } };
+      mockPoolQuery.mockResolvedValueOnce({
+        rowCount: 2,
+        rows: [
+          { id: 101, employee_code: "EMP101", full_name: "Err Emp", joining_date: "2025-01-01", leaving_date: null },
+          { id: 102, employee_code: "EMP102", full_name: "Ok Emp", joining_date: "2025-01-01", leaving_date: null },
+        ],
+      });
+
+      mockResolveOvertimeEligibility
+        .mockResolvedValueOnce({
+          eligible: false,
+          reason: "LOOKUP_ERROR",
+          message: "DB error",
+          shift: null,
+          category: null,
+          error: "timeout",
+        })
+        .mockResolvedValueOnce({
+          eligible: true,
+          reason: "ELIGIBLE",
+          message: "OK",
+          shift: null,
+          category: null,
+        });
+
+      mockClientQuery
+        .mockResolvedValueOnce({ command: "BEGIN" })
+        // Emp 101
+        .mockResolvedValueOnce({ rows: [] }) // SAVEPOINT sp_emp_0
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // dup
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ basic_salary: "24800", hra: "0", allowance: "0" }] })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // adj
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{ work_date: "2026-01-05", status: "PRESENT", overtime_hours: 2, fine_minutes: 0 }],
+        })
+        .mockResolvedValueOnce({ rows: [] }) // ROLLBACK TO SAVEPOINT sp_emp_0
+        .mockResolvedValueOnce({ rows: [] }) // RELEASE SAVEPOINT sp_emp_0
+        // Emp 102
+        .mockResolvedValueOnce({ rows: [] }) // SAVEPOINT sp_emp_1
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // dup
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ basic_salary: "24800", hra: "0", allowance: "0" }] })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // adj
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{ work_date: "2026-01-05", status: "PRESENT", overtime_hours: 2, fine_minutes: 0 }],
+        })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] }) // INSERT
+        .mockResolvedValueOnce({ rows: [] }) // RELEASE SAVEPOINT sp_emp_1
+        .mockResolvedValueOnce({ rows: [] }) // audit
+        .mockResolvedValueOnce({ command: "COMMIT" });
+
+      await generatePayroll(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(201);
+      expect(jsonMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          generatedCount: 1,
+          skippedCount: 1,
+          skippedEmployees: [
+            expect.objectContaining({
+              employee_id: 101,
+              reason: "Overtime eligibility lookup failed",
+            }),
+          ],
+        })
+      );
+      expect(mockClientQuery).toHaveBeenCalledWith("ROLLBACK TO SAVEPOINT sp_emp_0");
+      expect(mockClientQuery).toHaveBeenCalledWith("RELEASE SAVEPOINT sp_emp_0");
+      const insertCalls = mockClientQuery.mock.calls.filter(
+        (c) => typeof c[0] === "string" && c[0].includes("INSERT INTO payroll")
+      );
+      expect(insertCalls).toHaveLength(1);
+      expect(insertCalls[0][1][0]).toBe(102);
+    });
+
+    it("recalculates using explicit payable_overtime_hours=0 without falling back to overtime_hours and keeps plus_ot_difference independent", async () => {
+      req = {
+        user: { id: 1, role: "ADMIN" } as any,
+        body: { employee_id: 101, month: 1, year: 2026 },
+      };
+
+      mockClientQuery
+        .mockResolvedValueOnce({ command: "BEGIN" })
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [
+            {
+              id: 50,
+              employee_id: 101,
+              payroll_month: 1,
+              payroll_year: 2026,
+              status: "GENERATED",
+              present_days: 31,
+              half_days: 0,
+              paid_leaves: 0,
+              fine_minutes: 0,
+              overtime_hours: "10.00",
+              payable_overtime_hours: "0.00",
+              basic: "24800",
+              hra: "0",
+              other_allowance: "0",
+              lic: "0",
+              pf: "0",
+              pt: "0",
+              salary_structure_deduction: "0",
+              minus_hra: "0",
+              plus_ot_difference: "250",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // adjustments
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] }) // UPDATE payroll
+        .mockResolvedValueOnce({ rows: [] }) // audit
+        .mockResolvedValueOnce({ command: "COMMIT" });
+
+      await updatePayrollForEmployee(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(200);
+      const updateCall = mockClientQuery.mock.calls.find(
+        (c) => typeof c[0] === "string" && c[0].includes("UPDATE payroll")
+      );
+      const params = updateCall![1];
+      expect(params[4]).toBe(0); // system_overtime = 0 (did not fall back to overtime_hours=10)
+      expect(params[10]).toBe(250); // plus_ot_difference preserved independently
+      expect(params[11]).toBe(25050); // 24800 + 250
+    });
+
+    it("recalculates using positive payable_overtime_hours rather than actual overtime_hours", async () => {
+      req = {
+        user: { id: 1, role: "ADMIN" } as any,
+        body: { employee_id: 101, month: 1, year: 2026 },
+      };
+
+      mockClientQuery
+        .mockResolvedValueOnce({ command: "BEGIN" })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [
+            {
+              id: 51,
+              employee_id: 101,
+              payroll_month: 1,
+              payroll_year: 2026,
+              status: "GENERATED",
+              present_days: 31,
+              half_days: 0,
+              paid_leaves: 0,
+              fine_minutes: 0,
+              overtime_hours: "10.00",
+              payable_overtime_hours: "4.00",
+              basic: "24800",
+              hra: "0",
+              other_allowance: "0",
+              lic: "0",
+              pf: "0",
+              pt: "0",
+              salary_structure_deduction: "0",
+              minus_hra: "0",
+              plus_ot_difference: "0",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ command: "COMMIT" });
+
+      await updatePayrollForEmployee(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(200);
+      const updateCall = mockClientQuery.mock.calls.find(
+        (c) => typeof c[0] === "string" && c[0].includes("UPDATE payroll")
+      );
+      expect(updateCall![1][4]).toBe(400); // 24800 / 31 / 8 * 4 = 400
+    });
+
+    it("preserves legacy NULL payable_overtime_hours basis on recalculation and blocks FINALIZED payroll", async () => {
+      req = {
+        user: { id: 1, role: "ADMIN" } as any,
+        body: { employee_id: 101, month: 1, year: 2026 },
+      };
+
+      mockClientQuery
+        .mockResolvedValueOnce({ command: "BEGIN" })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [
+            {
+              id: 52,
+              employee_id: 101,
+              payroll_month: 1,
+              payroll_year: 2026,
+              status: "GENERATED",
+              present_days: 31,
+              half_days: 0,
+              paid_leaves: 0,
+              fine_minutes: 0,
+              overtime_hours: "5.00",
+              payable_overtime_hours: null,
+              basic: "24800",
+              hra: "0",
+              other_allowance: "0",
+              lic: "0",
+              pf: "0",
+              pt: "0",
+              salary_structure_deduction: "0",
+              minus_hra: "0",
+              plus_ot_difference: "0",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ command: "COMMIT" });
+
+      await updatePayrollForEmployee(req as Request, res as Response);
+      expect(statusMock).toHaveBeenCalledWith(200);
+      const updateCall = mockClientQuery.mock.calls.find(
+        (c) => typeof c[0] === "string" && c[0].includes("UPDATE payroll")
+      );
+      expect(updateCall![1][4]).toBe(500); // legacy NULL falls back to overtime_hours=5 -> 500
+
+      // FINALIZED payroll remains protected (409)
+      vi.clearAllMocks();
+      mockPoolConnect.mockResolvedValue(mockClient);
+      mockClientQuery
+        .mockResolvedValueOnce({ command: "BEGIN" })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: 52, status: "FINALIZED" }] })
+        .mockResolvedValueOnce({ command: "ROLLBACK" });
+
+      await updatePayrollForEmployee(req as Request, res as Response);
+      expect(statusMock).toHaveBeenCalledWith(409);
     });
   });
 });

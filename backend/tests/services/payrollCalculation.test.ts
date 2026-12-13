@@ -229,4 +229,22 @@ describe("payroll calculation service", () => {
       calculatePayroll({ ...validInput, plusOtDifference: Infinity }),
     ).toThrow("plusOtDifference must be a finite number.");
   });
+
+  it("calculates non-leap-year February 28-day overtime using Basic / 28 / 8", () => {
+    const result = calculatePayroll({
+      ...validInput,
+      daysInMonth: 28,
+      presentDays: 28,
+      halfDays: 0,
+      paidLeaves: 0,
+      fineMinutes: 0,
+      basic: 8400,
+      hra: 0,
+      otherAllowance: 0,
+      overtimeHours: 8,
+    });
+
+    // 8400 / 28 / 8 = 37.50/hr -> 8 * 37.50 = 300.00
+    expect(result.systemOvertime).toBe(300);
+  });
 });

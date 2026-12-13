@@ -11,6 +11,32 @@ import {
   parsePositiveInteger,
 } from "../utils/validation";
 
+function getHospitalTodayIsoDate(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+  }).format(new Date());
+}
+
+function subtractOneDay(isoDate: string): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(year, month - 1, day - 1));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeIsoDateString(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return value.toISOString().slice(0, 10);
+  }
+  const str = String(value).trim();
+  return str.length >= 10 ? str.slice(0, 10) : null;
+}
+
 export const getShifts = async (
   req: Request,
   res: Response
@@ -280,26 +306,34 @@ export const assignShift = async (
     }
 
     /*
-     * Check whether another assignment
-     * already starts on the same date.
+     * Lock all existing assignments for this employee in chronological order
+     * so interval splitting, capping, and overlap checks are serialized.
      */
-    const duplicate =
-      await client.query(
-        `
-        SELECT id
-        FROM employee_shift_assignments
-        WHERE employee_id = $1
-        AND effective_from = $2
-        LIMIT 1
-        `,
-        [
-          employee_id,
-          effective_from,
-        ]
-      );
+    const existingAssignmentsRes = await client.query(
+      `
+      SELECT
+        id,
+        shift_id,
+        effective_from::text AS effective_from,
+        effective_to::text AS effective_to
+      FROM employee_shift_assignments
+      WHERE employee_id = $1
+      ORDER BY effective_from ASC, id ASC
+      FOR UPDATE
+      `,
+      [employee_id]
+    );
 
-    if (duplicate.rows.length > 0) {
+    const existingAssignments = existingAssignmentsRes.rows.map((row) => ({
+      id: Number(row.id),
+      shift_id: Number(row.shift_id),
+      effective_from: normalizeIsoDateString(row.effective_from)!,
+      effective_to: normalizeIsoDateString(row.effective_to),
+    }));
+
+    if (existingAssignments.some((row) => row.effective_from === effective_from)) {
       await client.query("ROLLBACK");
+      transactionStarted = false;
 
       res.status(409).json({
         success: false,
@@ -310,30 +344,118 @@ export const assignShift = async (
       return;
     }
 
-    /*
-     * Close the currently active assignment.
-     *
-     * IMPORTANT:
-     * The old assignment ends one day before
-     * the NEW assignment starts.
-     */
-    await client.query(
-      `
-      UPDATE employee_shift_assignments
-      SET effective_to =
-        ($2::date - INTERVAL '1 day')::date
-      WHERE employee_id = $1
-      AND effective_to IS NULL
-      AND effective_from < $2::date
-      `,
-      [
-        employee_id,
-        effective_from,
-      ]
-    );
+    let prevAssignment: (typeof existingAssignments)[number] | null = null;
+    let nextAssignment: (typeof existingAssignments)[number] | null = null;
+
+    for (const row of existingAssignments) {
+      if (row.effective_from < effective_from) {
+        prevAssignment = row;
+      } else if (!nextAssignment && row.effective_from > effective_from) {
+        nextAssignment = row;
+      }
+    }
+
+    const newEffectiveTo = nextAssignment
+      ? subtractOneDay(nextAssignment.effective_from)
+      : null;
 
     /*
-     * Insert the new assignment.
+     * Determine the complete affected interval whose assignment history will change,
+     * including any truncated tail of prevAssignment (which may extend past
+     * newEffectiveTo if pre-existing overlaps exist, or be open-ended if NULL).
+     */
+    const prevWillBeCapped =
+      prevAssignment !== null &&
+      (prevAssignment.effective_to === null ||
+        prevAssignment.effective_to >= effective_from);
+
+    let affectedIntervalEnd: string | null = newEffectiveTo;
+    if (affectedIntervalEnd !== null && prevWillBeCapped && prevAssignment) {
+      if (prevAssignment.effective_to === null) {
+        affectedIntervalEnd = null;
+      } else if (prevAssignment.effective_to > affectedIntervalEnd) {
+        affectedIntervalEnd = prevAssignment.effective_to;
+      }
+    }
+
+    /*
+     * Discover all existing payroll months overlapping the complete affected
+     * interval and acquire the same transaction-scoped advisory locks as
+     * finalizePayroll in ascending chronological order to avoid deadlocks.
+     */
+    const affectedPayrollMonthsRes = await client.query(
+      `
+      SELECT DISTINCT (payroll_year * 100 + payroll_month) AS lock_period
+      FROM payroll
+      WHERE employee_id = $1
+        AND (make_date(payroll_year, payroll_month, 1) + INTERVAL '1 month - 1 day')::date >= $2::date
+        AND ($3::date IS NULL OR make_date(payroll_year, payroll_month, 1) <= $3::date)
+      ORDER BY lock_period ASC
+      `,
+      [employee_id, effective_from, affectedIntervalEnd]
+    );
+
+    for (const periodRow of affectedPayrollMonthsRes.rows) {
+      const lockPeriod = Number(periodRow.lock_period);
+      await client.query(
+        "SELECT pg_advisory_xact_lock($1, $2)",
+        [employee_id, lockPeriod]
+      );
+    }
+
+    /*
+     * Reject backdated assignments that overlap any FINALIZED payroll month
+     * across the complete affected interval so historical finalized payroll remains protected.
+     */
+    const finalizedPayrollRes = await client.query(
+      `
+      SELECT id, payroll_month, payroll_year
+      FROM payroll
+      WHERE employee_id = $1
+        AND status = 'FINALIZED'
+        AND (make_date(payroll_year, payroll_month, 1) + INTERVAL '1 month - 1 day')::date >= $2::date
+        AND ($3::date IS NULL OR make_date(payroll_year, payroll_month, 1) <= $3::date)
+      LIMIT 1
+      `,
+      [employee_id, effective_from, affectedIntervalEnd]
+    );
+
+    if (finalizedPayrollRes.rows.length > 0) {
+      const conflictPayroll = finalizedPayrollRes.rows[0];
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+
+      res.status(409).json({
+        success: false,
+        message: `Cannot assign shift for ${effective_from}: finalized payroll already exists for ${conflictPayroll.payroll_month}/${conflictPayroll.payroll_year}.`,
+      });
+
+      return;
+    }
+
+    /*
+     * Cap the immediately preceding assignment so its effective_to ends
+     * the day before the new assignment starts.
+     */
+    const cappedPrevEnd = subtractOneDay(effective_from);
+    if (
+      prevAssignment &&
+      (prevAssignment.effective_to === null ||
+        prevAssignment.effective_to >= effective_from)
+    ) {
+      await client.query(
+        `
+        UPDATE employee_shift_assignments
+        SET effective_to = $1::date
+        WHERE id = $2
+        `,
+        [cappedPrevEnd, prevAssignment.id]
+      );
+      prevAssignment.effective_to = cappedPrevEnd;
+    }
+
+    /*
+     * Insert the new assignment with its bounded effective_to (or NULL if latest).
      */
     const result =
       await client.query(
@@ -342,35 +464,64 @@ export const assignShift = async (
         (
           employee_id,
           shift_id,
-          effective_from
+          effective_from,
+          effective_to
         )
-        VALUES ($1, $2, $3)
+        VALUES ($1, $2, $3::date, $4::date)
         RETURNING *
         `,
         [
           employee_id,
           shift_id,
           effective_from,
+          newEffectiveTo,
         ]
       );
 
-    /*
-     * Keep employees.shift_id synchronized
-     * with the current assignment.
-     */
-    await client.query(
-      `
-      UPDATE employees
-      SET shift_id = $1
-      WHERE id = $2
-      `,
-      [
-        shift_id,
-        employee_id,
-      ]
-    );
-
     const assignmentRow = result.rows[0];
+    const hospitalToday = getHospitalTodayIsoDate();
+
+    const updatedTimeline = [
+      ...existingAssignments,
+      {
+        id: Number(assignmentRow.id),
+        shift_id,
+        effective_from,
+        effective_to: newEffectiveTo,
+      },
+    ];
+
+    let activeTodayAssignment: (typeof updatedTimeline)[number] | null = null;
+    for (const row of updatedTimeline) {
+      if (
+        row.effective_from <= hospitalToday &&
+        (row.effective_to === null || row.effective_to >= hospitalToday)
+      ) {
+        if (
+          !activeTodayAssignment ||
+          row.effective_from > activeTodayAssignment.effective_from ||
+          (row.effective_from === activeTodayAssignment.effective_from &&
+            row.id > activeTodayAssignment.id)
+        ) {
+          activeTodayAssignment = row;
+        }
+      }
+    }
+
+    /*
+     * Keep employees.shift_id synchronized strictly with the assignment
+     * effective on today's Asia/Kolkata date.
+     */
+    if (activeTodayAssignment) {
+      await client.query(
+        `
+        UPDATE employees
+        SET shift_id = $1
+        WHERE id = $2
+        `,
+        [activeTodayAssignment.shift_id, employee_id]
+      );
+    }
 
     await insertAuditLogInTransaction(client, {
       userId: adminUserId,
@@ -444,6 +595,8 @@ export const getCurrentShift = async (
       return;
     }
 
+    const hospitalToday = getHospitalTodayIsoDate();
+
     const result = await pool.query(
       `
       SELECT
@@ -456,9 +609,15 @@ export const getCurrentShift = async (
       JOIN shifts s
         ON esa.shift_id = s.id
       WHERE esa.employee_id = $1
-      AND esa.effective_to IS NULL
+      AND esa.effective_from <= $2::date
+      AND (
+        esa.effective_to IS NULL
+        OR esa.effective_to >= $2::date
+      )
+      ORDER BY esa.effective_from DESC, esa.id DESC
+      LIMIT 1
       `,
-      [parsedRequestedEmployeeId]
+      [parsedRequestedEmployeeId, hospitalToday]
     );
 
     res.status(200).json({

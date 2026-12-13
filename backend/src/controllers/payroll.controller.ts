@@ -3,6 +3,18 @@ import pool from "../config/db";
 import { calculatePayroll } from "../services/payrollCalculation.service";
 import { AuthRequest } from "../middleware/auth.middleware";
 import { insertAuditLogInTransaction } from "../services/audit.service";
+import { resolveEmployeeOvertimeEligibilityWithClient } from "../services/overtimeEligibility.service";
+
+const roundToTwo = (value: number): number =>
+  Math.round((value + Number.EPSILON) * 100) / 100;
+
+const parseSafeNonNegativeHours = (value: unknown): number => {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num) || num <= 0) {
+    return 0;
+  }
+  return num;
+};
 
 const isSystemicTransactionError = (error: any): boolean => {
   const code = error?.code;
@@ -432,9 +444,10 @@ export const generatePayroll = async (
        * 2. Get applicable salary structure
        * ----------------------------------------------------
        *
-       * Latest salary structure effective on or before
-       * the period end date (cutoff date for current month,
-       * calendar month-end for completed historical months).
+       * Salary changes take effect only on the 1st day of a month.
+       * Select the salary structure effective on the first calendar day
+       * of the payroll month (periodStartDateString = YYYY-MM-01),
+       * without LIMIT 1 so legacy overlaps are detected cleanly.
        */
       const salaryResult =
         await client.query(
@@ -442,13 +455,16 @@ export const generatePayroll = async (
           SELECT *
           FROM salary_structures
           WHERE employee_id = $1
-          AND effective_from <= $2::date
-          ORDER BY effective_from DESC
-          LIMIT 1
+            AND effective_from <= $2::date
+            AND (
+              effective_to IS NULL
+              OR effective_to >= $2::date
+            )
+          ORDER BY effective_from DESC, id DESC
           `,
           [
             employee.id,
-            periodEndDateString,
+            periodStartDateString,
           ]
         );
 
@@ -465,7 +481,24 @@ export const generatePayroll = async (
           full_name:
             employee.full_name,
           reason:
-            "No salary structure found",
+            "No salary structure effective for this payroll month",
+        });
+
+        continue;
+      }
+
+      if (salaryResult.rows.length > 1) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+        savepointActive = false;
+        skippedEmployees.push({
+          employee_id: employee.id,
+          employee_code:
+            employee.employee_code,
+          full_name:
+            employee.full_name,
+          reason:
+            "Overlapping salary structures found for this payroll month",
         });
 
         continue;
@@ -515,66 +548,28 @@ export const generatePayroll = async (
         await client.query(
           `
           SELECT
-
-            COUNT(*) FILTER (
-              WHERE status = 'PRESENT'
-            ) AS present_days,
-
-            COUNT(*) FILTER (
-              WHERE status = 'HALF_DAY'
-            ) AS half_days,
-
-            COUNT(*) FILTER (
-              WHERE status = 'PAID_LEAVE'
-            ) AS paid_leaves,
-
-            COALESCE(
-              SUM(
-                CASE
-                  WHEN status NOT IN (
-                    'FUTURE',
-                    'UNMARKED',
-                    'MISSING_CHECKOUT'
-                  )
-                  THEN overtime_hours
-                  ELSE 0
-                END
-              ),
-              0
-            ) AS overtime_hours,
-
-            COALESCE(
-              SUM(fine_minutes),
-              0
-            ) AS fine_minutes
-
+            attendance_date::text AS work_date,
+            status,
+            overtime_hours,
+            fine_minutes
           FROM attendance
-
           WHERE employee_id = $1
-
           AND attendance_date >= $2
-
           AND attendance_date <= $3
-
           AND attendance_date >= $4
-
           AND attendance_date <= $5
+          ORDER BY attendance_date ASC
           `,
           [
             employee.id,
-
             periodStartDateString,
-
             periodEndDateString,
-
             employmentStart,
-
             attendanceEnd,
           ]
         );
 
-      const attendance =
-        attendanceResult.rows[0];
+      const attendanceRows = attendanceResult.rows;
 
       /*
        * ----------------------------------------------------
@@ -592,20 +587,24 @@ export const generatePayroll = async (
        *
        * are all 0 payable days.
        */
-      const presentDays =
-        Number(
-          attendance.present_days || 0
-        );
+      let presentDays = 0;
+      let halfDays = 0;
+      let paidLeaves = 0;
+      let fineMinutes = 0;
 
-      const halfDays =
-        Number(
-          attendance.half_days || 0
-        );
-
-      const paidLeaves =
-        Number(
-          attendance.paid_leaves || 0
-        );
+      for (const row of attendanceRows) {
+        if (row.status === "PRESENT") {
+          presentDays++;
+        } else if (row.status === "HALF_DAY") {
+          halfDays++;
+        } else if (row.status === "PAID_LEAVE") {
+          paidLeaves++;
+        }
+        const rowFine = Number(row.fine_minutes || 0);
+        if (Number.isFinite(rowFine)) {
+          fineMinutes += rowFine;
+        }
+      }
 
       const payableDays =
         presentDays +
@@ -639,15 +638,56 @@ export const generatePayroll = async (
        * 6. Attendance overtime and late minutes
        * ----------------------------------------------------
        */
-      const overtimeHours =
-        Number(
-          attendance.overtime_hours || 0
-        );
+      let actualOvertimeHoursRaw = 0;
+      let payableOvertimeHoursRaw = 0;
+      let lookupFailed = false;
 
-      const fineMinutes =
-        Number(
-          attendance.fine_minutes || 0
-        );
+      for (const row of attendanceRows) {
+        if (
+          row.status === "FUTURE" ||
+          row.status === "UNMARKED" ||
+          row.status === "MISSING_CHECKOUT"
+        ) {
+          continue;
+        }
+
+        const dayHours = parseSafeNonNegativeHours(row.overtime_hours);
+        actualOvertimeHoursRaw += dayHours;
+
+        if (dayHours > 0) {
+          const eligibility = await resolveEmployeeOvertimeEligibilityWithClient(
+            client,
+            employee.id,
+            String(row.work_date ?? "")
+          );
+
+          if (eligibility.reason === "LOOKUP_ERROR") {
+            lookupFailed = true;
+            break;
+          }
+
+          if (eligibility.eligible === true) {
+            payableOvertimeHoursRaw += dayHours;
+          }
+        }
+      }
+
+      if (lookupFailed) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        await client.query(`RELEASE SAVEPOINT ${savepointName}`);
+        savepointActive = false;
+        skippedEmployees.push({
+          employee_id: employee.id,
+          employee_code: employee.employee_code,
+          full_name: employee.full_name,
+          reason: "Overtime eligibility lookup failed",
+        });
+
+        continue;
+      }
+
+      const actualOvertimeHours = roundToTwo(actualOvertimeHoursRaw);
+      const payableOvertimeHours = roundToTwo(payableOvertimeHoursRaw);
 
       /*
        * ----------------------------------------------------
@@ -725,7 +765,7 @@ export const generatePayroll = async (
         halfDays,
         paidLeaves,
         fineMinutes,
-        overtimeHours,
+        overtimeHours: payableOvertimeHours,
         basic,
         hra,
         otherAllowance,
@@ -779,7 +819,8 @@ export const generatePayroll = async (
           net_salary,
           earned_basic,
           earned_hra,
-          earned_allowance
+          earned_allowance,
+          payable_overtime_hours
         )
         VALUES
         (
@@ -789,7 +830,7 @@ export const generatePayroll = async (
           $16,$17,$18,$19,$20,
           $21,$22,$23,$24,$25,
           $26,$27,$28,$29,$30,
-          $31,$32
+          $31,$32,$33
         )
         `,
         [
@@ -804,7 +845,7 @@ export const generatePayroll = async (
           calcResult.paidLeaves,
           calcResult.fineMinutes,
 
-          calcResult.overtimeHours,
+          actualOvertimeHours,
 
           calcResult.basic,
 
@@ -849,6 +890,8 @@ export const generatePayroll = async (
           calcResult.earnedHra,
 
           calcResult.earnedAllowance,
+
+          payableOvertimeHours,
         ]
       );
 
@@ -1087,13 +1130,19 @@ export const updatePayrollForEmployee = async (
      * Recalculate using pure domain calculation engine, preserving frozen
      * payroll attendance and salary components.
      */
+    const effectivePayableOvertimeHours =
+      payroll.payable_overtime_hours !== null &&
+      payroll.payable_overtime_hours !== undefined
+        ? Number(payroll.payable_overtime_hours)
+        : Number(payroll.overtime_hours || 0);
+
     const calcResult = calculatePayroll({
       daysInMonth,
       presentDays: Number(payroll.present_days || 0),
       halfDays: Number(payroll.half_days || 0),
       paidLeaves: Number(payroll.paid_leaves || 0),
       fineMinutes: Number(payroll.fine_minutes || 0),
-      overtimeHours: Number(payroll.overtime_hours || 0),
+      overtimeHours: effectivePayableOvertimeHours,
       basic: Number(payroll.basic || 0),
       hra: Number(payroll.hra || 0),
       otherAllowance: Number(payroll.other_allowance || 0),

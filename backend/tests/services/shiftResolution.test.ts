@@ -151,4 +151,28 @@ describe("shift resolution service", () => {
     expect(result.shift?.shiftId).toBe(2);
     expect(mockQuery).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes strict boolean overtimeAllowed for daily duty and regular shifts", async () => {
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ ...dailyDutyShift, overtime_allowed: true }],
+    });
+    const dailyTrue = await resolveEmployeeShiftWithClient(fakeClient, 10, "2026-10-12");
+    expect(dailyTrue.shift?.overtimeAllowed).toBe(true);
+
+    mockQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{ ...regularShift, overtime_allowed: false }],
+      });
+    const regularFalse = await resolveEmployeeShiftWithClient(fakeClient, 10, "2026-10-12");
+    expect(regularFalse.shift?.overtimeAllowed).toBe(false);
+
+    mockQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{ ...regularShift, overtime_allowed: null }],
+      });
+    const regularNull = await resolveEmployeeShiftWithClient(fakeClient, 10, "2026-10-12");
+    expect(regularNull.shift?.overtimeAllowed).toBe(false);
+  });
 });

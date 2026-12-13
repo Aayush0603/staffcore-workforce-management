@@ -316,8 +316,10 @@ describe("F1-04 Group 1B — Employee, Shift, Salary Structure & Adjustment Vali
     it("accepts exact SalaryStructure.tsx numeric-string payload and normalizes empty optional strings to 0", async () => {
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
-        .mockResolvedValueOnce({ rows: [{ id: 101 }] }) // employee exists
-        .mockResolvedValueOnce({ rows: [] }) // no duplicate effective_from
+        .mockResolvedValueOnce({ rows: [{ id: 101 }] }) // employee exists FOR UPDATE
+        .mockResolvedValueOnce({ rows: [] }) // existing salary_structures FOR UPDATE
+        .mockResolvedValueOnce({ rows: [] }) // affected payroll lock_periods
+        .mockResolvedValueOnce({ rows: [] }) // finalized payroll check
         .mockResolvedValueOnce({ rows: [{ id: 1, employee_id: 101 }] }) // INSERT
         .mockResolvedValueOnce({ rows: [] }) // audit
         .mockResolvedValueOnce({ command: "COMMIT" });
@@ -338,9 +340,9 @@ describe("F1-04 Group 1B — Employee, Shift, Salary Structure & Adjustment Vali
       await salaryCtrl.createSalaryStructure(req, res);
       expect(res.status).toHaveBeenCalledWith(201);
       expect(mockClientQuery).toHaveBeenNthCalledWith(
-        4,
+        6,
         expect.stringContaining("INSERT INTO salary_structures"),
-        [101, 25000, 0, 0, 0, 0, 0, 0, 0, "2026-12-01"],
+        [101, 25000, 0, 0, 0, 0, 0, 0, 0, "2026-12-01", null],
       );
       expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
     });

@@ -283,7 +283,14 @@ describe("F1-04 Group 2A — Transactional Audit Logging (Mocked Unit Tests)", (
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [{ basic_salary: "31000", hra: "0", allowance: "0" }] })
         .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ present_days: 31, half_days: 0, paid_leaves: 0, overtime_hours: 0, fine_minutes: 0 }] })
+        .mockResolvedValueOnce({
+          rows: Array.from({ length: 31 }, (_, i) => ({
+            work_date: `2026-01-${String(i + 1).padStart(2, "0")}`,
+            status: "PRESENT",
+            overtime_hours: 0,
+            fine_minutes: 0,
+          })),
+        })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] })
         // Summary audit + COMMIT
@@ -332,7 +339,14 @@ describe("F1-04 Group 2A — Transactional Audit Logging (Mocked Unit Tests)", (
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [{ basic_salary: "31000", hra: "0", allowance: "0" }] })
         .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ present_days: 31, half_days: 0, paid_leaves: 0, overtime_hours: 0, fine_minutes: 0 }] })
+        .mockResolvedValueOnce({
+          rows: Array.from({ length: 31 }, (_, i) => ({
+            work_date: `2026-01-${String(i + 1).padStart(2, "0")}`,
+            status: "PRESENT",
+            overtime_hours: 0,
+            fine_minutes: 0,
+          })),
+        })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] })
         .mockRejectedValueOnce(new Error("Summary audit failed"))

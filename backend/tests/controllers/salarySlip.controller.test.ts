@@ -240,6 +240,72 @@ describe("salarySlip controller", () => {
       expect(renderedTexts).toContain("Account Number:");
       expect(renderedTexts).toContain("1234567890");
     });
+
+    it("renders actual OT Hours (8.00) and Rs. 0.00 monetary Overtime for ineligible employee", async () => {
+      req = {
+        params: { id: "1" },
+        user: { id: 1, role: "ADMIN", employee_id: 1 },
+      };
+
+      mockPoolQuery
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [
+            {
+              ...samplePayroll,
+              status: "FINALIZED",
+              overtime_hours: "8.00",
+              payable_overtime_hours: "0.00",
+              system_overtime: "0.00",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{ hospital_name: "StaffCore Hospital" }],
+        });
+
+      await downloadSalarySlip(req as Request, res as Response);
+
+      const renderedTexts = pdfTextMock.mock.calls.map((c) => String(c[0]));
+      expect(renderedTexts).toContain("OT Hours");
+      expect(renderedTexts).toContain("8.00");
+      expect(renderedTexts).toContain("Overtime");
+      expect(renderedTexts).toContain("Rs. 0.00");
+    });
+
+    it("renders actual OT Hours (8.00) and positive monetary Overtime independently for eligible employee", async () => {
+      req = {
+        params: { id: "1" },
+        user: { id: 1, role: "ADMIN", employee_id: 1 },
+      };
+
+      mockPoolQuery
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [
+            {
+              ...samplePayroll,
+              status: "FINALIZED",
+              overtime_hours: "8.00",
+              payable_overtime_hours: "8.00",
+              system_overtime: "800.00",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{ hospital_name: "StaffCore Hospital" }],
+        });
+
+      await downloadSalarySlip(req as Request, res as Response);
+
+      const renderedTexts = pdfTextMock.mock.calls.map((c) => String(c[0]));
+      expect(renderedTexts).toContain("OT Hours");
+      expect(renderedTexts).toContain("8.00");
+      expect(renderedTexts).toContain("Overtime");
+      expect(renderedTexts).toContain("Rs. 800.00");
+    });
   });
 
   describe("getSalarySlips", () => {

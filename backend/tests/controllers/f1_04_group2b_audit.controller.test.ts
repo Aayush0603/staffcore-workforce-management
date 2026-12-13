@@ -454,6 +454,8 @@ describe("F1-04 Group 2B — Employee, Compensation & Attendance Deletion Auditi
         .mockResolvedValueOnce({ command: "BEGIN" })
         .mockResolvedValueOnce({ rows: [{ id: 101 }] })
         .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [{ id: 77, employee_id: 101 }] })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ command: "COMMIT" });

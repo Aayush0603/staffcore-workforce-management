@@ -83,6 +83,7 @@ export interface ShiftMapping {
   startTime: string;
   endTime: string;
   requiredHours: number;
+  overtimeAllowed?: boolean;
 }
 
 export interface ShiftResolutionResult {
