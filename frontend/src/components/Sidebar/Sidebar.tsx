@@ -70,6 +70,12 @@ const Sidebar = ({ mobileOpen = false, onClose }: SidebarProps) => {
       roles: ["ADMIN"],
     },
     {
+      text: "Employee Categories",
+      icon: <GroupsIcon />,
+      path: "/employee-categories",
+      roles: ["ADMIN"],
+    },
+    {
       text: "Shift Management",
       icon: <ScheduleIcon />,
       path: "/shift-management",

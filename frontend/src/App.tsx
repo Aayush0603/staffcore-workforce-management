@@ -36,6 +36,10 @@ const AuditLogs = lazy(
   () => import("./pages/AuditLogs/AuditLogs")
 );
 
+const EmployeeCategories = lazy(
+  () => import("./pages/EmployeeCategories/EmployeeCategories")
+);
+
 function App() {
   return (
     <BrowserRouter>
@@ -187,6 +191,15 @@ function App() {
   element={
     <ProtectedRoute allowedRoles={["ADMIN"]}>
       <AuditLogs />
+    </ProtectedRoute>
+  }
+/>
+
+<Route
+  path="/employee-categories"
+  element={
+    <ProtectedRoute allowedRoles={["ADMIN"]}>
+      <EmployeeCategories />
     </ProtectedRoute>
   }
 />
