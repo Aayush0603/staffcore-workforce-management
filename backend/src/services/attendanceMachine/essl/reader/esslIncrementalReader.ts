@@ -1,4 +1,4 @@
-import odbc from "odbc";
+import { loadOdbcModule } from "./odbcLoader";
 
 export interface NormalizedPunch {
   sourceTable: string;
@@ -309,6 +309,7 @@ export async function readIncrementalPunches(
   let connection: any = null;
 
   try {
+    const odbc = loadOdbcModule();
     connection =
       await odbc.connect(
         CONNECTION_STRING,

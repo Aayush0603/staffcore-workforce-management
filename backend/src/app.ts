@@ -29,7 +29,45 @@ import employeeCategoryRoutes from "./routes/employeeCategory.routes";
 
 
 
+/**
+ * Resolves Express "trust proxy" from TRUST_PROXY using strict integer hop counts
+ * (or false) so reverse-proxy rate limiting cannot be bypassed via boolean true.
+ */
+export function resolveTrustProxy(rawValue: string | undefined): false | number {
+  if (rawValue === undefined) {
+    return false;
+  }
+
+  const normalized = rawValue.trim();
+  if (normalized === "" || normalized.toLowerCase() === "false") {
+    return false;
+  }
+
+  if (normalized.toLowerCase() === "true") {
+    throw new Error(
+      'Invalid TRUST_PROXY value "true": boolean true is forbidden; specify a non-negative integer hop count (e.g. 1).'
+    );
+  }
+
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(
+      `Invalid TRUST_PROXY value "${rawValue}": expected "false" or a non-negative safe integer hop count.`
+    );
+  }
+
+  const hops = Number(normalized);
+  if (!Number.isSafeInteger(hops)) {
+    throw new Error(
+      `Invalid TRUST_PROXY value "${rawValue}": integer exceeds Number.MAX_SAFE_INTEGER.`
+    );
+  }
+
+  return hops;
+}
+
 const app = express();
+
+app.set("trust proxy", resolveTrustProxy(process.env.TRUST_PROXY));
 
 app.use(
   cors({

@@ -17,6 +17,8 @@ function formatIstSqlServerDatetime(date: Date): string {
   return `${datePart} ${timePart}`;
 }
 
+import { loadOdbcModule } from "./odbcLoader";
+
 export interface SqlServerPunch {
   employeeCode: string;
   punchTime: Date;
@@ -93,8 +95,7 @@ export async function readSqlServerPunches(
   const connect: SqlServerOdbcConnector =
     connectOverride ??
     (async (connectionString) => {
-      const odbc =
-        require("odbc") as typeof import("odbc");
+      const odbc = loadOdbcModule();
 
       return odbc.connect(
         connectionString,

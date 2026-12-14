@@ -1,4 +1,4 @@
-import Odbc from "odbc";
+import { loadOdbcModule, OdbcConnectionLike } from "./odbcLoader";
 
 const MDB_PATH =
   "C:\\Users\\aayus\\Downloads\\eTimeTrackLite1_backup.mdb";
@@ -24,13 +24,13 @@ async function main(): Promise<void> {
   console.log(`MDB: ${MDB_PATH}`);
   console.log("");
 
-  let connection:
-    Awaited<ReturnType<typeof Odbc.connect>> | null = null;
+  let connection: OdbcConnectionLike | null = null;
 
   try {
     console.log("Connecting to eTimeTrackLite MDB...");
 
-    connection = await Odbc.connect(connectionString);
+    const odbc = loadOdbcModule();
+    connection = await odbc.connect(connectionString);
 
     console.log("Connection: SUCCESS");
     console.log("");

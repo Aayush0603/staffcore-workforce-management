@@ -6,6 +6,9 @@ import {
 import {
   ingestRawAgentPunches,
 } from "../services/attendanceMachine/agentRawIngestion.service";
+import {
+  isOdbcUnavailableError,
+} from "../services/attendanceMachine/essl/reader/odbcLoader";
 
 export const syncSqlServerAttendanceController = async (
   req: Request,
@@ -62,6 +65,19 @@ export const syncSqlServerAttendanceController = async (
       data: result,
     });
   } catch (error) {
+    if (isOdbcUnavailableError(error)) {
+      console.error(
+        "SQL Server attendance synchronization unavailable:",
+        error.message
+      );
+
+      res.status(503).json({
+        success: false,
+        message: error.message,
+      });
+      return;
+    }
+
     console.error(
       "SQL Server attendance synchronization failed:",
       error
