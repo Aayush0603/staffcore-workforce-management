@@ -56,21 +56,10 @@ interface EmployeeSummaryItem {
   department_name?: string | null;
 }
 
-const formatChartDateIST = (rawDate: string): string => {
-  const datePart = String(rawDate).slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
-    return rawDate;
-  }
-  const parsed = new Date(`${datePart}T00:00:00+05:30`);
-  if (Number.isNaN(parsed.getTime())) {
-    return rawDate;
-  }
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit",
-    month: "short",
-  }).format(parsed);
-};
+import {
+  buildSevenDayChartData,
+  shouldShowSevenDayEmptyMessage,
+} from "./dashboardChartUtils";
 
 const formatIstTimestamp = (rawValue: string): string => {
   if (!rawValue) return "—";
@@ -181,15 +170,17 @@ const Dashboard = () => {
       .sort((a, b) => b.count - a.count || a.department.localeCompare(b.department));
   }, [employees]);
 
-  const chartData = useMemo(() => {
-    if (!stats?.attendanceTrend) return [];
-    return stats.attendanceTrend.map((item) => ({
-      date: formatChartDateIST(item.date),
-      Present: item.present,
-      "Half Day": item.halfDay,
-      Absent: item.absent,
-    }));
-  }, [stats]);
+  const chartData = useMemo(
+    () => buildSevenDayChartData(stats?.attendanceTrend),
+    [stats],
+  );
+
+  const showEmptyTrendNotice = shouldShowSevenDayEmptyMessage({
+    loading,
+    statsError,
+    stats,
+    chartData,
+  });
 
   const headerActions = (
     <>
@@ -429,45 +420,56 @@ const Dashboard = () => {
                   </Typography>
                 </Box>
               ) : (
-                <Box sx={{ width: "100%", height: 290, minWidth: 0 }}>
-                  <ResponsiveContainer
-                    width="100%"
-                    height={290}
-                    minWidth={0}
-                    initialDimension={{ width: 520, height: 290 }}
-                  >
-                    <BarChart
-                      data={chartData}
-                      margin={{ top: 12, right: 16, left: -12, bottom: 4 }}
-                      barGap={4}
+                <Box sx={{ width: "100%", minWidth: 0 }}>
+                  <Box sx={{ width: "100%", height: 290, minWidth: 0 }}>
+                    <ResponsiveContainer
+                      width="100%"
+                      height={290}
+                      minWidth={0}
+                      initialDimension={{ width: 520, height: 290 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                      <XAxis
-                        dataKey="date"
-                        axisLine={false}
-                        tickLine={false}
-                        tick={{ fill: "#5A6B7B", fontSize: 12 }}
-                      />
-                      <YAxis
-                        allowDecimals={false}
-                        axisLine={false}
-                        tickLine={false}
-                        tick={{ fill: "#5A6B7B", fontSize: 12 }}
-                      />
-                      <Tooltip
-                        cursor={{ fill: "rgba(18, 59, 80, 0.04)" }}
-                        contentStyle={{
-                          borderRadius: 8,
-                          border: "1px solid #E2E8F0",
-                          boxShadow: "0 4px 12px rgba(18, 59, 80, 0.08)",
-                        }}
-                      />
-                      <Legend verticalAlign="top" align="right" iconType="square" />
-                      <Bar dataKey="Present" fill="#087F75" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                      <Bar dataKey="Half Day" fill="#123B50" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                      <Bar dataKey="Absent" fill="#DC2626" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                      <BarChart
+                        data={chartData}
+                        margin={{ top: 12, right: 16, left: -12, bottom: 4 }}
+                        barGap={4}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                        <XAxis
+                          dataKey="date"
+                          axisLine={false}
+                          tickLine={false}
+                          tick={{ fill: "#5A6B7B", fontSize: 12 }}
+                        />
+                        <YAxis
+                          allowDecimals={false}
+                          axisLine={false}
+                          tickLine={false}
+                          tick={{ fill: "#5A6B7B", fontSize: 12 }}
+                        />
+                        <Tooltip
+                          cursor={{ fill: "rgba(18, 59, 80, 0.04)" }}
+                          contentStyle={{
+                            borderRadius: 8,
+                            border: "1px solid #E2E8F0",
+                            boxShadow: "0 4px 12px rgba(18, 59, 80, 0.08)",
+                          }}
+                        />
+                        <Legend verticalAlign="top" align="right" iconType="square" />
+                        <Bar dataKey="Present" fill="#087F75" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                        <Bar dataKey="Half Day" fill="#123B50" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                        <Bar dataKey="Absent" fill="#DC2626" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </Box>
+                  {showEmptyTrendNotice && (
+                    <Typography
+                      variant="body2"
+                      color="text.secondary"
+                      sx={{ mt: 1, textAlign: "center", fontSize: "0.8125rem" }}
+                    >
+                      No marked attendance records in the last 7 days.
+                    </Typography>
+                  )}
                 </Box>
               )}
             </SectionCard>
