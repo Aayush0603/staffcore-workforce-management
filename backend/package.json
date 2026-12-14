@@ -16,7 +16,9 @@
     "migrate:up": "ts-node scripts/migrate.ts up",
     "migrate:down": "ts-node scripts/migrate.ts down",
     "migrate:adopt": "ts-node scripts/migrate.ts adopt",
-    "migrate:verify": "ts-node scripts/migrate.ts verify"
+    "migrate:verify": "ts-node scripts/migrate.ts verify",
+    "agent:dry-run": "node dist/services/attendanceMachine/agent/index.js --dry-run",
+    "agent:sync": "node dist/services/attendanceMachine/agent/index.js"
   },
   "engines": {
     "node": ">=20.0.0"

@@ -112,7 +112,8 @@ export class AgentIngestionClient {
    */
   public async sendBatch(
     batch: AgentSyncBatchPayload,
-    batchIndex = 0
+    batchIndex = 0,
+    options?: { isShuttingDown?: () => boolean }
   ): Promise<BatchSendResult> {
     const endpoint = `${this.baseUrl}/api/attendance-machine/agent-sync`;
     const payloadJson = JSON.stringify(batch);
@@ -155,6 +156,10 @@ export class AgentIngestionClient {
 
         // If an HTTP status is present and it is a permanent client error (e.g. 400, 401, 403), fail fast
         if (statusCode !== null && statusCode !== undefined && !isRetryableHttpStatus(statusCode)) {
+          break;
+        }
+
+        if (options?.isShuttingDown?.()) {
           break;
         }
 

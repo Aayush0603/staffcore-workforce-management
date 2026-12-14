@@ -66,7 +66,8 @@ export class AttendanceAgentService {
    */
   public async runSync(
     connector: SqlServerConnector,
-    referenceDate?: Date
+    referenceDate?: Date,
+    runOptions?: { isShuttingDown?: () => boolean }
   ): Promise<AgentRunSummary> {
     console.log(
       `[AttendanceAgent] Starting sync in mode='${this.config.extractionMode}' for device='${this.config.deviceSerial}'`
@@ -166,14 +167,25 @@ export class AttendanceAgentService {
     let successfulBatches = 0;
     let failedBatches = 0;
     let totalPunchesTransferred = 0;
+    let interruptedByShutdown = false;
 
     for (let i = 0; i < batches.length; i++) {
+      if (runOptions?.isShuttingDown?.()) {
+        console.warn(
+          `[AttendanceAgent] Shutdown requested; stopping before batch ${i + 1}/${batches.length}.`
+        );
+        interruptedByShutdown = true;
+        break;
+      }
+
       const batch = batches[i];
       console.log(
         `[AttendanceAgent] Sending batch ${i + 1}/${batches.length} (${batch.punches.length} punches)...`
       );
 
-      const result = await this.client.sendBatch(batch, i);
+      const result = await this.client.sendBatch(batch, i, {
+        isShuttingDown: runOptions?.isShuttingDown,
+      });
       batchResults.push(result);
 
       if (result.acknowledged) {
@@ -192,11 +204,14 @@ export class AttendanceAgentService {
       }
     }
 
-    const allSucceeded = failedBatches === 0 && (batches.length === 0 || successfulBatches === batches.length);
+    const allSucceeded =
+      !interruptedByShutdown &&
+      failedBatches === 0 &&
+      (batches.length === 0 || successfulBatches === batches.length);
 
     console.log(
       `[AttendanceAgent] Sync finished. Status: ${
-        allSucceeded ? "SUCCESS" : "PARTIAL/FAILED"
+        allSucceeded ? "SUCCESS" : interruptedByShutdown ? "INTERRUPTED" : "PARTIAL/FAILED"
       }. Transferred punches: ${totalPunchesTransferred}. Batches: ${successfulBatches}/${batches.length}`
     );
 
@@ -212,7 +227,12 @@ export class AttendanceAgentService {
       totalPunchesTransferred,
       success: allSucceeded,
       batchResults,
-      error: failedBatches > 0 ? batchResults[batchResults.length - 1].error : undefined,
+      error:
+        failedBatches > 0
+          ? batchResults[batchResults.length - 1].error
+          : interruptedByShutdown
+            ? "Interrupted by shutdown signal."
+            : undefined,
     };
   }
 }
