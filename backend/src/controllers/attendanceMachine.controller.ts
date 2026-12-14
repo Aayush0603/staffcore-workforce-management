@@ -8,6 +8,7 @@ import {
 } from "../services/attendanceMachine/agentRawIngestion.service";
 import {
   isOdbcUnavailableError,
+  loadOdbcModule,
 } from "../services/attendanceMachine/essl/reader/odbcLoader";
 
 export const syncSqlServerAttendanceController = async (
@@ -15,6 +16,12 @@ export const syncSqlServerAttendanceController = async (
   res: Response
 ): Promise<void> => {
   try {
+    /*
+     * Verify optional ODBC support before checking SQL Server env config
+     * or opening a PostgreSQL transaction / advisory lock.
+     */
+    loadOdbcModule();
+
     const deviceSerial =
       process.env.ESSL_SQLSERVER_DEVICE_SERIAL;
 
@@ -26,7 +33,7 @@ export const syncSqlServerAttendanceController = async (
      * SQL Server configuration.
      */
     if (!deviceSerial?.trim()) {
-      res.status(500).json({
+      res.status(503).json({
         success: false,
         message:
           "eSSL SQL Server device serial is not configured.",
@@ -35,7 +42,7 @@ export const syncSqlServerAttendanceController = async (
     }
 
     if (!connectionString?.trim()) {
-      res.status(500).json({
+      res.status(503).json({
         success: false,
         message:
           "eSSL SQL Server connection string is not configured.",
@@ -80,15 +87,12 @@ export const syncSqlServerAttendanceController = async (
 
     console.error(
       "SQL Server attendance synchronization failed:",
-      error
+      error instanceof Error ? error.name : "UnknownError"
     );
 
     res.status(500).json({
       success: false,
-      message:
-        error instanceof Error
-          ? error.message
-          : "SQL Server attendance synchronization failed.",
+      message: "SQL Server attendance synchronization failed.",
     });
   }
 };
