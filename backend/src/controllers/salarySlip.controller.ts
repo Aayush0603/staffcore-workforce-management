@@ -3,43 +3,6 @@ import pool from "../config/db";
 import PDFDocument from "pdfkit";
 import { AuthRequest } from "../middleware/auth.middleware";
 
-const isCompletedPayrollMonth = (
-  payrollMonth: number,
-  payrollYear: number
-): boolean => {
-  const currentDateParts =
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric",
-      month: "numeric",
-    }).formatToParts(new Date());
-
-  const currentYear = Number(
-    currentDateParts.find(
-      (part) => part.type === "year"
-    )?.value
-  );
-
-  const currentMonth = Number(
-    currentDateParts.find(
-      (part) => part.type === "month"
-    )?.value
-  );
-
-  if (payrollYear < currentYear) {
-    return true;
-  }
-
-  if (
-    payrollYear === currentYear &&
-    payrollMonth < currentMonth
-  ) {
-    return true;
-  }
-
-  return false;
-};
-
 export const downloadSalarySlip = async (
   req: Request,
   res: Response
@@ -101,9 +64,8 @@ WHERE p.id = $1
 
     /*
      * Authorization and Finalization Rules:
-     * - ADMIN only:
-     *   If payroll is already FINALIZED, it is immediately available without completed-month restriction.
-     *   If not yet FINALIZED, completed payroll month check applies.
+     * - ADMIN only.
+     * - Only FINALIZED payroll records are eligible for salary slip download.
      */
     if (!authUser || authUser.role !== "ADMIN") {
       res.status(403).json({
@@ -113,17 +75,11 @@ WHERE p.id = $1
       return;
     }
 
-    if (
-      payroll.status !== "FINALIZED" &&
-      !isCompletedPayrollMonth(
-        Number(payroll.payroll_month),
-        Number(payroll.payroll_year)
-      )
-    ) {
+    if (payroll.status !== "FINALIZED") {
       res.status(400).json({
         success: false,
         message:
-          "Salary slip can only be downloaded after the selected month has ended.",
+          "Salary slip can only be downloaded after payroll is finalized.",
       });
       return;
     }
@@ -1022,25 +978,6 @@ export const getSalarySlips = async (
       return;
     }
 
-    const currentDateParts =
-  new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "numeric",
-  }).formatToParts(new Date());
-
-const currentYear = Number(
-  currentDateParts.find(
-    (part) => part.type === "year"
-  )?.value
-);
-
-const currentMonth = Number(
-  currentDateParts.find(
-    (part) => part.type === "month"
-  )?.value
-);
-
     const result = await pool.query(`
       SELECT
         p.id,
@@ -1101,24 +1038,13 @@ const currentMonth = Number(
       LEFT JOIN departments d
         ON e.department_id = d.id
 
-      WHERE
-        p.payroll_year < $1
-        OR (
-          p.payroll_year = $1
-          AND p.payroll_month < $2
-        )
-        OR p.status = 'FINALIZED'
+      WHERE p.status = 'FINALIZED'
 
       ORDER BY
         p.payroll_year DESC,
         p.payroll_month DESC,
         e.full_name ASC
-    `,
-    [
-      currentYear,
-      currentMonth,
-    ]
-  );
+    `);
 
     res.status(200).json({
       success: true,

@@ -4,43 +4,6 @@ import PDFDocument from "pdfkit";
 import pool from "../config/db";
 
 
-const isCompletedPayrollMonth = (
-  payrollMonth: number,
-  payrollYear: number
-): boolean => {
-  const currentDateParts =
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric",
-      month: "numeric",
-    }).formatToParts(new Date());
-
-  const currentYear = Number(
-    currentDateParts.find(
-      (part) => part.type === "year"
-    )?.value
-  );
-
-  const currentMonth = Number(
-    currentDateParts.find(
-      (part) => part.type === "month"
-    )?.value
-  );
-
-  if (payrollYear < currentYear) {
-    return true;
-  }
-
-  if (
-    payrollYear === currentYear &&
-    payrollMonth < currentMonth
-  ) {
-    return true;
-  }
-
-  return false;
-};
-
 export const downloadPayrollExcel = async (
   req: Request,
   res: Response
@@ -65,20 +28,6 @@ if (
   return;
 }
 
-if (
-  !isCompletedPayrollMonth(
-    payrollMonth,
-    payrollYear
-  )
-) {
-  res.status(400).json({
-    success: false,
-    message:
-      "Payroll report can only be generated after the selected month has ended.",
-  });
-  return;
-}
-
     const result = await pool.query(
   `
   SELECT
@@ -98,11 +47,21 @@ if (
 
   WHERE p.payroll_month = $1
   AND p.payroll_year = $2
+  AND p.status = 'FINALIZED'
 
   ORDER BY e.full_name
   `,
   [payrollMonth, payrollYear]
 );
+
+if (result.rows.length === 0) {
+  res.status(404).json({
+    success: false,
+    message:
+      "No finalized payroll records found for the selected month and year.",
+  });
+  return;
+}
 
     const workbook =
       new ExcelJS.Workbook();
@@ -257,20 +216,6 @@ if (
   return;
 }
 
-if (
-  !isCompletedPayrollMonth(
-    payrollMonth,
-    payrollYear
-  )
-) {
-  res.status(400).json({
-    success: false,
-    message:
-      "Payroll report can only be generated after the selected month has ended.",
-  });
-  return;
-}
-
     const result = await pool.query(
       `
       SELECT
@@ -290,11 +235,21 @@ if (
 
       WHERE p.payroll_month = $1
       AND p.payroll_year = $2
+      AND p.status = 'FINALIZED'
 
       ORDER BY e.full_name
       `,
       [payrollMonth, payrollYear]
     );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({
+        success: false,
+        message:
+          "No finalized payroll records found for the selected month and year.",
+      });
+      return;
+    }
 
   const organizationResult = await pool.query(`
   SELECT *

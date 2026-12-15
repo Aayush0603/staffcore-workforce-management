@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PassThrough } from "stream";
 import type { Request, Response } from "express";
 
 const { mockPoolQuery } = vi.hoisted(() => ({
@@ -32,6 +33,7 @@ vi.mock("pdfkit", () => {
       image = vi.fn().mockReturnThis();
       addPage = vi.fn().mockReturnThis();
       registerFont = vi.fn().mockReturnThis();
+      moveDown = vi.fn().mockReturnThis();
       end = vi.fn().mockReturnThis();
       y = 100;
       x = 100;
@@ -44,6 +46,10 @@ import {
   downloadSalarySlip,
   getSalarySlips,
 } from "../../src/controllers/salarySlip.controller";
+import {
+  downloadPayrollExcel,
+  downloadPayrollPdf,
+} from "../../src/controllers/payrollExport.controller";
 
 describe("salarySlip controller", () => {
   let req: Partial<Request> & { user?: any };
@@ -203,6 +209,85 @@ describe("salarySlip controller", () => {
       );
     });
 
+    it("rejects ADMIN download of a GENERATED payroll slip during the current month", async () => {
+      const now = new Date();
+      req = {
+        params: { id: "1" },
+        user: { id: 1, role: "ADMIN", employee_id: null },
+      };
+
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [
+          {
+            ...samplePayroll,
+            status: "GENERATED",
+            payroll_month: now.getUTCMonth() + 1,
+            payroll_year: now.getUTCFullYear(),
+          },
+        ],
+      });
+
+      await downloadSalarySlip(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({
+        success: false,
+        message: "Salary slip can only be downloaded after payroll is finalized.",
+      });
+    });
+
+    it("rejects ADMIN download of a GENERATED payroll slip even after month-end", async () => {
+      req = {
+        params: { id: "1" },
+        user: { id: 1, role: "ADMIN", employee_id: null },
+      };
+
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [
+          {
+            ...samplePayroll,
+            status: "GENERATED",
+            payroll_month: 1,
+            payroll_year: 2025,
+          },
+        ],
+      });
+
+      await downloadSalarySlip(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({
+        success: false,
+        message: "Salary slip can only be downloaded after payroll is finalized.",
+      });
+    });
+
+    it("fails closed when payroll has an unexpected status", async () => {
+      req = {
+        params: { id: "1" },
+        user: { id: 1, role: "ADMIN", employee_id: null },
+      };
+
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [
+          {
+            ...samplePayroll,
+            status: "DRAFT",
+            payroll_month: 1,
+            payroll_year: 2025,
+          },
+        ],
+      });
+
+      await downloadSalarySlip(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({
+        success: false,
+        message: "Salary slip can only be downloaded after payroll is finalized.",
+      });
+    });
+
     it("allows ADMIN to download a FINALIZED salary slip and renders full PAN, PF, Bank details", async () => {
       req = {
         params: { id: "1" },
@@ -309,7 +394,7 @@ describe("salarySlip controller", () => {
   });
 
   describe("getSalarySlips", () => {
-    const adminRows = [
+    const finalizedRows = [
       {
         id: 1,
         employee_id: 101,
@@ -321,27 +406,16 @@ describe("salarySlip controller", () => {
         employee_code: "EMP101",
         full_name: "Alice Smith",
       },
-      {
-        id: 2,
-        employee_id: 102,
-        payroll_month: 4,
-        payroll_year: 2026,
-        status: "GENERATED",
-        gross_salary: "60000.00",
-        net_salary: "57000.00",
-        employee_code: "EMP102",
-        full_name: "Bob Jones",
-      },
     ];
 
-    it("returns all slips for ADMIN including unfinalized records", async () => {
+    it("queries only FINALIZED slips for ADMIN and never includes unfinalized past-month records", async () => {
       req = {
         user: { id: 1, role: "ADMIN", employee_id: 1 },
       };
 
       mockPoolQuery.mockResolvedValueOnce({
-        rowCount: adminRows.length,
-        rows: adminRows,
+        rowCount: finalizedRows.length,
+        rows: finalizedRows,
       });
 
       await getSalarySlips(req as Request, res as Response);
@@ -349,12 +423,13 @@ describe("salarySlip controller", () => {
       expect(statusMock).toHaveBeenCalledWith(200);
       expect(jsonMock).toHaveBeenCalledWith({
         success: true,
-        count: 2,
-        data: adminRows,
+        count: 1,
+        data: finalizedRows,
       });
 
-      // Verify admin query does not filter to single employee
-      const queryCall = mockPoolQuery.mock.calls[0][0];
+      const queryCall = String(mockPoolQuery.mock.calls[0][0]);
+      expect(queryCall).toContain("WHERE p.status = 'FINALIZED'");
+      expect(queryCall).not.toContain("p.payroll_month <");
       expect(queryCall).not.toContain("WHERE p.employee_id = $1");
     });
 
@@ -386,6 +461,170 @@ describe("salarySlip controller", () => {
         message: "Forbidden: Insufficient privileges",
       });
       expect(mockPoolQuery).not.toHaveBeenCalled();
+    });
+
+    it("returns 401 when req.user is undefined", async () => {
+      req = {
+        user: undefined,
+      };
+
+      await getSalarySlips(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(401);
+      expect(jsonMock).toHaveBeenCalledWith({
+        success: false,
+        message: "Unauthorized",
+      });
+      expect(mockPoolQuery).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("monthly payroll report exports (finalized-only)", () => {
+    it("downloadPayrollPdf filters strictly to FINALIZED rows and preserves finalized records in a mixed month", async () => {
+      req = {
+        query: { month: "12", year: "2026" },
+      };
+
+      mockPoolQuery
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 10,
+              employee_id: 101,
+              payroll_month: 12,
+              payroll_year: 2026,
+              status: "FINALIZED",
+              employee_code: "EMP101",
+              full_name: "Alice Smith",
+              payable_days: "31",
+              basic: "25000",
+              hra: "10000",
+              other_allowance: "5000",
+              overtime_hours: "0",
+              system_overtime: "0",
+              bonus: "0",
+              electricity_bill: "0",
+              advance_amount: "0",
+              system_fine: "0",
+              total_earnings: "40000",
+              total_deductions: "0",
+              net_salary: "40000",
+              remarks: null,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rows: [{ hospital_name: "StaffCore Hospital" }],
+        });
+
+      await downloadPayrollPdf(req as Request, res as Response);
+
+      const queryCall = String(mockPoolQuery.mock.calls[0][0]);
+      expect(queryCall).toContain("AND p.status = 'FINALIZED'");
+      expect(setHeaderMock).toHaveBeenCalledWith("Content-Type", "application/pdf");
+      expect(statusMock).not.toHaveBeenCalledWith(500);
+    });
+
+    it("downloadPayrollPdf returns 404 when no finalized payroll records exist", async () => {
+      req = {
+        query: { month: "12", year: "2026" },
+      };
+
+      mockPoolQuery.mockResolvedValueOnce({ rows: [] });
+
+      await downloadPayrollPdf(req as Request, res as Response);
+
+      expect(statusMock).toHaveBeenCalledWith(404);
+      expect(jsonMock).toHaveBeenCalledWith({
+        success: false,
+        message: "No finalized payroll records found for the selected month and year.",
+      });
+    });
+
+    it("downloadPayrollExcel filters strictly to FINALIZED rows and returns 404 when none are finalized", async () => {
+      req = {
+        query: { month: "12", year: "2026" },
+      };
+
+      mockPoolQuery.mockResolvedValueOnce({ rows: [] });
+
+      await downloadPayrollExcel(req as Request, res as Response);
+
+      const queryCall = String(mockPoolQuery.mock.calls[0][0]);
+      expect(queryCall).toContain("AND p.status = 'FINALIZED'");
+      expect(statusMock).toHaveBeenCalledWith(404);
+      expect(jsonMock).toHaveBeenCalledWith({
+        success: false,
+        message: "No finalized payroll records found for the selected month and year.",
+      });
+    });
+
+    it("downloadPayrollExcel returns HTTP 200 with .xlsx headers and workbook output for FINALIZED payroll rows", async () => {
+      req = {
+        query: { month: "12", year: "2026" },
+      };
+
+      const stream = new PassThrough();
+      const chunks: Buffer[] = [];
+      stream.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+
+      const excelRes = Object.assign(stream, {
+        statusCode: 200,
+        status: statusMock as unknown as Response["status"],
+        json: jsonMock as unknown as Response["json"],
+        setHeader: setHeaderMock as unknown as Response["setHeader"],
+      });
+
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 10,
+            employee_id: 101,
+            payroll_month: 12,
+            payroll_year: 2026,
+            status: "FINALIZED",
+            employee_code: "EMP101",
+            full_name: "Alice Smith",
+            gross_salary: "40000",
+            payable_days: "31",
+            basic: "25000",
+            hra: "10000",
+            other_allowance: "5000",
+            overtime_hours: "0",
+            system_overtime: "0",
+            bonus: "0",
+            electricity_bill: "0",
+            advance_amount: "0",
+            system_fine: "0",
+            total_earnings: "40000",
+            total_deductions: "0",
+            net_salary: "40000",
+            remarks: null,
+          },
+        ],
+      });
+
+      await downloadPayrollExcel(req as Request, excelRes as unknown as Response);
+
+      const queryCall = String(mockPoolQuery.mock.calls[0][0]);
+      expect(queryCall).toContain("AND p.status = 'FINALIZED'");
+      expect(excelRes.statusCode).toBe(200);
+      expect(statusMock).not.toHaveBeenCalledWith(400);
+      expect(statusMock).not.toHaveBeenCalledWith(404);
+      expect(statusMock).not.toHaveBeenCalledWith(500);
+      expect(setHeaderMock).toHaveBeenCalledWith(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      );
+      expect(setHeaderMock).toHaveBeenCalledWith(
+        "Content-Disposition",
+        "attachment; filename=Payroll_12_2026.xlsx",
+      );
+
+      const workbookBuffer = Buffer.concat(chunks);
+      expect(workbookBuffer.length).toBeGreaterThan(0);
+      // XLSX files are ZIP archives starting with "PK"
+      expect(workbookBuffer.subarray(0, 2).toString("utf8")).toBe("PK");
     });
   });
 });
