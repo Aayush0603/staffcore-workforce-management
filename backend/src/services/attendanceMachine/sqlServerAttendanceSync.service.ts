@@ -344,6 +344,7 @@ for (const punch of punches) {
   await syncAttendanceToDatabaseWithClient(
     client,
     processedRecords,
+    { enforcePayrollLock: true },
   );
 
 if (attendanceResult.errors > 0) {

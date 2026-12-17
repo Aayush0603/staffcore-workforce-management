@@ -530,12 +530,16 @@ const attendanceColumns = [
       payroll.overtime_hours || 0
     ),
   },
-  {
-    label: "Fine Minutes",
-    value: String(
-      payroll.fine_minutes || 0
-    ),
-  },
+  ...(Number(payroll.fine_minutes || 0) > 0
+    ? [
+        {
+          label: "Fine Minutes (Legacy)",
+          value: String(
+            payroll.fine_minutes || 0
+          ),
+        },
+      ]
+    : []),
 ];
 
 const attendanceWidth =
@@ -699,12 +703,16 @@ const deductions = [
         0
     ),
   ],
-  [
-    "System Fine",
-    formatCurrency(
-      payroll.system_fine || 0
-    ),
-  ],
+  ...(Number(payroll.system_fine || 0) > 0
+    ? [
+        [
+          "Late-Minute Fine (Legacy)",
+          formatCurrency(
+            payroll.system_fine || 0
+          ),
+        ],
+      ]
+    : []),
 ];
 
 const drawAmountRows = (

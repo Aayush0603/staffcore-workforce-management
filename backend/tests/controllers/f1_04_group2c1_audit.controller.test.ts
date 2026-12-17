@@ -75,6 +75,7 @@ describe("F1-04 Group 2C-1 — Scheduling & Departments Transactional Audits (Mo
       const createdRow = { id: 4, shift_name: "Night", required_hours: "8.00", overtime_allowed: true };
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
+        .mockResolvedValueOnce({ rows: [] }) // duplicate shift_name check
         .mockResolvedValueOnce({ rows: [createdRow] })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ command: "COMMIT" });
@@ -187,7 +188,9 @@ describe("F1-04 Group 2C-1 — Scheduling & Departments Transactional Audits (Mo
       // Single date
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
-        .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [] }) // payroll
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [{ id: 2 }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [{ id: 55, employee_id: 10, shift_id: 2, duty_date: "2026-12-01" }] })
         .mockResolvedValueOnce({ rows: [] })
@@ -215,7 +218,9 @@ describe("F1-04 Group 2C-1 — Scheduling & Departments Transactional Audits (Mo
       mockClientQuery.mockReset();
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
-        .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [] }) // payroll
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [{ id: 2 }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [{ id: 61 }] })
         .mockResolvedValueOnce({ rows: [{ id: 62 }] })
@@ -257,7 +262,9 @@ describe("F1-04 Group 2C-1 — Scheduling & Departments Transactional Audits (Mo
       const updatedRow = { id: 71, employee_id: 10, shift_id: 3, duty_date: "2026-12-01" };
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
-        .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [] }) // payroll
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [{ id: 3 }], rowCount: 1 })
         .mockResolvedValueOnce({ rowCount: 1, rows: [updatedRow] })
         .mockResolvedValueOnce({ rows: [] })
@@ -278,7 +285,9 @@ describe("F1-04 Group 2C-1 — Scheduling & Departments Transactional Audits (Mo
       mockClientQuery.mockReset();
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
-        .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [] }) // payroll
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [{ id: 3 }], rowCount: 1 })
         .mockResolvedValueOnce({ rowCount: 1, rows: [updatedRow] })
         .mockRejectedValueOnce(new Error("Audit fail"))

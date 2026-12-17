@@ -811,7 +811,9 @@ const handleDownloadPdf =
 
       <TableCell>Advance</TableCell>
 
-      <TableCell>System Fine</TableCell>
+      {filteredPayrolls.some((item) => Number(item.system_fine || 0) > 0) && (
+        <TableCell>System Fine (Legacy)</TableCell>
+      )}
 
       <TableCell>Total Earnings</TableCell>
 
@@ -892,9 +894,11 @@ const handleDownloadPdf =
   ₹{Number(item.advance_amount || 0).toFixed(2)}
 </TableCell>
 
-<TableCell>
- ₹{Number(item.system_fine || 0).toFixed(2)}
-</TableCell>
+{filteredPayrolls.some((item) => Number(item.system_fine || 0) > 0) && (
+  <TableCell>
+    ₹{Number(item.system_fine || 0).toFixed(2)}
+  </TableCell>
+)}
 
 <TableCell>
   ₹{Number(item.total_earnings || 0).toFixed(2)}

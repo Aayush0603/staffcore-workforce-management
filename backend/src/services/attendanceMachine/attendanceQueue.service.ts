@@ -1,4 +1,8 @@
 import { PoolClient } from "pg";
+import defaultPool from "../../config/db";
+import { resolveEmployeeShiftWithClient } from "./shiftResolution.service";
+import { lockAndCheckFinalizedPayroll } from "../payrollLock.service";
+import { insertAuditLogInTransaction } from "../audit.service";
 import { resolveMachineEmployeeWithClient } from "./machineMapping.service";
 
 /**
@@ -545,4 +549,243 @@ export async function enqueueAttendanceJobsForPunches(
     unmappedTargetsCount: sortedUnmapped.length,
     jobs: jobSummaries,
   };
+}
+
+export interface RequeueQuarantinedParams {
+  startDate: string;
+  endDate: string;
+  employeeId?: number;
+  adminUserId: number;
+}
+
+export interface RequeueQuarantinedResult {
+  requeued: number;
+  skipped_finalized: number;
+  skipped_unresolved_mapping: number;
+  skipped_no_shift: number;
+  requeued_job_ids: number[];
+}
+
+/**
+ * Explicitly requeues eligible `QUARANTINED` attendance processing jobs in `[startDate, endDate]`.
+ * - Resolves previously unmapped jobs (`employee_id IS NULL`) if a unique mapping now exists.
+ * - Acquires canonical payroll advisory locks and skips any `FINALIZED` payroll month.
+ * - Verifies shift resolution succeeds (`SHIFT_FOUND`) before resetting status to `PENDING`.
+ * - Records an `ATTENDANCE_QUEUE` audit log entry inside the same transaction.
+ */
+export async function requeueQuarantinedAttendanceJobs(
+  params: RequeueQuarantinedParams,
+  poolOverride = defaultPool,
+): Promise<RequeueQuarantinedResult> {
+  const { startDate, endDate, employeeId, adminUserId } = params;
+  const client = await poolOverride.connect();
+  let transactionStarted = false;
+
+  try {
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    let skippedUnresolvedMapping = 0;
+    let skippedFinalized = 0;
+    let skippedNoShift = 0;
+    const requeuedJobIds: number[] = [];
+
+    // 1. Attempt to resolve unmapped QUARANTINED jobs when not filtering by a specific employeeId
+    if (employeeId === undefined) {
+      const unmappedRes = await client.query(
+        `
+        SELECT id, device_serial, employee_code, work_date::text AS work_date
+        FROM public.attendance_processing_jobs
+        WHERE status = 'QUARANTINED'
+          AND employee_id IS NULL
+          AND work_date >= $1::date
+          AND work_date <= $2::date
+        ORDER BY work_date ASC, id ASC
+        FOR UPDATE
+        `,
+        [startDate, endDate],
+      );
+
+      for (const row of unmappedRes.rows) {
+        const jobId = Number(row.id);
+        const deviceSerial = String(row.device_serial);
+        const employeeCode = String(row.employee_code);
+        const workDate = String(row.work_date).slice(0, 10);
+
+        const mapping = await resolveMachineEmployeeWithClient(
+          client,
+          employeeCode,
+          deviceSerial,
+          workDate,
+        );
+
+        if (mapping.status !== "MAPPED" || !mapping.mapping) {
+          skippedUnresolvedMapping++;
+          continue;
+        }
+
+        const resolvedEmpId = mapping.mapping.employeeId;
+
+        await client.query(
+          `
+          UPDATE public.attendance_machine_sqlserver_punches
+          SET employee_id = $1
+          WHERE device_serial = $2
+            AND employee_code = $3
+            AND employee_id IS NULL
+          `,
+          [resolvedEmpId, deviceSerial, employeeCode],
+        );
+
+        const existingMappedJob = await client.query(
+          `
+          SELECT id
+          FROM public.attendance_processing_jobs
+          WHERE employee_id = $1
+            AND work_date = $2::date
+          LIMIT 1
+          `,
+          [resolvedEmpId, workDate],
+        );
+
+        if (existingMappedJob.rows.length > 0) {
+          await client.query(
+            `DELETE FROM public.attendance_processing_jobs WHERE id = $1`,
+            [jobId],
+          );
+        } else {
+          await client.query(
+            `
+            UPDATE public.attendance_processing_jobs
+            SET employee_id = $1,
+                version = version + 1,
+                updated_at = NOW()
+            WHERE id = $2
+            `,
+            [resolvedEmpId, jobId],
+          );
+        }
+      }
+    }
+
+    // 2. Load candidate mapped QUARANTINED jobs in deterministic order
+    const mappedParams: unknown[] = [startDate, endDate];
+    let empFilterSql = "";
+    if (employeeId !== undefined) {
+      mappedParams.push(employeeId);
+      empFilterSql = `AND employee_id = $${mappedParams.length}`;
+    }
+
+    const mappedJobsRes = await client.query(
+      `
+      SELECT id, employee_id, work_date::text AS work_date
+      FROM public.attendance_processing_jobs
+      WHERE status = 'QUARANTINED'
+        AND employee_id IS NOT NULL
+        AND work_date >= $1::date
+        AND work_date <= $2::date
+        ${empFilterSql}
+      ORDER BY employee_id ASC, work_date ASC, id ASC
+      `,
+      mappedParams,
+    );
+
+    const candidateJobs = mappedJobsRes.rows.map((r) => ({
+      id: Number(r.id),
+      employeeId: Number(r.employee_id),
+      workDate: String(r.work_date).slice(0, 10),
+    }));
+
+    // 3. Acquire canonical advisory locks in ascending (employeeId, lockPeriod) order
+    //    before locking job rows or reading payroll status.
+    for (const job of candidateJobs) {
+      const finalizedConflict = await lockAndCheckFinalizedPayroll(client, [
+        { employeeId: job.employeeId, startDate: job.workDate },
+      ]);
+
+      const jobLockRes = await client.query(
+        `
+        SELECT id
+        FROM public.attendance_processing_jobs
+        WHERE id = $1
+          AND status = 'QUARANTINED'
+        FOR UPDATE
+        `,
+        [job.id],
+      );
+
+      if (jobLockRes.rows.length === 0) {
+        continue;
+      }
+
+      if (finalizedConflict) {
+        skippedFinalized++;
+        continue;
+      }
+
+      const shiftRes = await resolveEmployeeShiftWithClient(
+        client,
+        job.employeeId,
+        job.workDate,
+      );
+
+      if (shiftRes.status !== "SHIFT_FOUND" || !shiftRes.shift) {
+        skippedNoShift++;
+        continue;
+      }
+
+      await client.query(
+        `
+        UPDATE public.attendance_processing_jobs
+        SET status = 'PENDING',
+            retry_count = 0,
+            claim_token = NULL,
+            claimed_at = NULL,
+            lease_expires_at = NULL,
+            last_error = NULL,
+            version = version + 1,
+            updated_at = NOW()
+        WHERE id = $1
+        `,
+        [job.id],
+      );
+
+      requeuedJobIds.push(job.id);
+    }
+
+    await insertAuditLogInTransaction(client, {
+      userId: adminUserId,
+      action: "REQUEUE_QUARANTINED",
+      module: "ATTENDANCE_QUEUE",
+      recordId: null,
+      details: {
+        start_date: startDate,
+        end_date: endDate,
+        employee_id: employeeId ?? null,
+        requeued_count: requeuedJobIds.length,
+        requeued_job_ids: requeuedJobIds,
+        skipped_finalized: skippedFinalized,
+        skipped_unresolved_mapping: skippedUnresolvedMapping,
+        skipped_no_shift: skippedNoShift,
+      },
+    });
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
+    return {
+      requeued: requeuedJobIds.length,
+      skipped_finalized: skippedFinalized,
+      skipped_unresolved_mapping: skippedUnresolvedMapping,
+      skipped_no_shift: skippedNoShift,
+      requeued_job_ids: requeuedJobIds,
+    };
+  } catch (error) {
+    if (transactionStarted) {
+      await client.query("ROLLBACK").catch(() => {});
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 }

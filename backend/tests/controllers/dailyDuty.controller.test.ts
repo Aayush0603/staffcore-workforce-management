@@ -38,6 +38,8 @@ vi.stubEnv("JWT_SECRET", "vitest-only-test-secret-not-for-production");
 let getDailyDuties: typeof import("../../src/controllers/dailyDuty.controller").getDailyDuties;
 let assignDailyDuty: typeof import("../../src/controllers/dailyDuty.controller").assignDailyDuty;
 let updateDailyDuty: typeof import("../../src/controllers/dailyDuty.controller").updateDailyDuty;
+let deleteDailyDuty: typeof import("../../src/controllers/dailyDuty.controller").deleteDailyDuty;
+let bulkAssignDailyDuty: typeof import("../../src/controllers/dailyDuty.controller").bulkAssignDailyDuty;
 
 function createMockReqRes(
   query: Record<string, unknown> = {},
@@ -65,6 +67,8 @@ beforeAll(async () => {
   getDailyDuties = controller.getDailyDuties;
   assignDailyDuty = controller.assignDailyDuty;
   updateDailyDuty = controller.updateDailyDuty;
+  deleteDailyDuty = controller.deleteDailyDuty;
+  bulkAssignDailyDuty = controller.bulkAssignDailyDuty;
 });
 
 describe("Task 3.4.3.3: GET /api/daily-duties Authorization & Scoping", () => {
@@ -238,7 +242,9 @@ describe("Task 3.4.3.3: GET /api/daily-duties Authorization & Scoping", () => {
 
       mockClientQuery
         .mockResolvedValueOnce({}) // BEGIN
-        .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 }) // SELECT id FROM employees WHERE id = $1 FOR UPDATE
+        .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
+        .mockResolvedValueOnce({ rows: [] }) // SELECT id, payroll_month, payroll_year FROM payroll
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }], rowCount: 1 }) // SELECT id, status FROM employees WHERE id = $1 FOR UPDATE
         .mockResolvedValueOnce({ rows: [{ id: 2 }], rowCount: 1 }) // SELECT id FROM shifts WHERE id = $1
         .mockResolvedValueOnce({ rows: [{ id: 1, employee_id: 10, shift_id: 2, duty_date: "2026-11-20" }], rowCount: 1 }) // INSERT
         .mockResolvedValueOnce({}) // INSERT INTO audit_logs
@@ -250,9 +256,10 @@ describe("Task 3.4.3.3: GET /api/daily-duties Authorization & Scoping", () => {
 
       const calls = mockClientQuery.mock.calls;
       expect(calls[0][0]).toBe("BEGIN");
-      expect(calls[1][0]).toBe("SELECT id FROM employees WHERE id = $1 FOR UPDATE");
-      expect(calls[1][1]).toEqual([10]);
-      expect(calls[2][0]).toBe("SELECT id FROM shifts WHERE id = $1");
+      expect(calls[1][0]).toBe("SELECT pg_advisory_xact_lock($1, $2)");
+      expect(calls[3][0]).toBe("SELECT id, status FROM employees WHERE id = $1 FOR UPDATE");
+      expect(calls[3][1]).toEqual([10]);
+      expect(calls[4][0]).toBe("SELECT id FROM shifts WHERE id = $1");
       expect(calls[calls.length - 1][0]).toBe("COMMIT");
       expect(mockClientRelease).toHaveBeenCalledTimes(1);
     });
@@ -277,7 +284,9 @@ describe("Task 3.4.3.3: GET /api/daily-duties Authorization & Scoping", () => {
 
       mockClientQuery
         .mockResolvedValueOnce({}) // BEGIN
-        .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 }) // SELECT id FROM employees WHERE id = $1 FOR UPDATE
+        .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
+        .mockResolvedValueOnce({ rows: [] }) // SELECT id, payroll_month, payroll_year FROM payroll
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }], rowCount: 1 }) // SELECT id, status FROM employees WHERE id = $1 FOR UPDATE
         .mockResolvedValueOnce({ rows: [{ id: 3 }], rowCount: 1 }) // SELECT id FROM shifts WHERE id = $1
         .mockResolvedValueOnce({ rows: [{ id: 1, employee_id: 10, shift_id: 3, duty_date: "2026-11-20" }], rowCount: 1 }) // UPDATE
         .mockResolvedValueOnce({}) // INSERT INTO audit_logs
@@ -289,11 +298,113 @@ describe("Task 3.4.3.3: GET /api/daily-duties Authorization & Scoping", () => {
 
       const calls = mockClientQuery.mock.calls;
       expect(calls[0][0]).toBe("BEGIN");
-      expect(calls[1][0]).toBe("SELECT id FROM employees WHERE id = $1 FOR UPDATE");
-      expect(calls[1][1]).toEqual([10]);
-      expect(calls[2][0]).toBe("SELECT id FROM shifts WHERE id = $1");
+      expect(calls[1][0]).toBe("SELECT pg_advisory_xact_lock($1, $2)");
+      expect(calls[3][0]).toBe("SELECT id, status FROM employees WHERE id = $1 FOR UPDATE");
+      expect(calls[3][1]).toEqual([10]);
+      expect(calls[4][0]).toBe("SELECT id FROM shifts WHERE id = $1");
       expect(calls[calls.length - 1][0]).toBe("COMMIT");
       expect(mockClientRelease).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Phase 1C: Daily Duty Hardening, DELETE & Bulk Assignment", () => {
+    it("rejects non-object req.body with 400", async () => {
+      const req = { body: null, user: { id: 1, role: "ADMIN" }, params: {}, query: {} } as unknown as AuthRequest;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() } as unknown as Response;
+
+      await assignDailyDuty(req, res);
+      expect(res.status).toHaveBeenCalledWith(400);
+    });
+
+    it("rejects INACTIVE employee on assignDailyDuty with 409", async () => {
+      const req = {
+        body: { employee_id: 10, shift_id: 2, duty_date: "2026-12-16" },
+        user: { id: 1, role: "ADMIN" },
+        params: {},
+        query: {},
+      } as unknown as AuthRequest;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() } as unknown as Response;
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [] }) // payroll
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "INACTIVE" }], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [{ id: 2 }], rowCount: 1 })
+        .mockResolvedValueOnce({}); // ROLLBACK
+
+      await assignDailyDuty(req, res);
+      expect(res.status).toHaveBeenCalledWith(409);
+    });
+
+    it("rejects FINALIZED payroll month on deleteDailyDuty with 409", async () => {
+      const req = {
+        user: { id: 1, role: "ADMIN" },
+        params: { employeeId: "10", dutyDate: "2026-11-20" },
+        query: {},
+      } as unknown as AuthRequest;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() } as unknown as Response;
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [{ id: 88, payroll_month: 11, payroll_year: 2026 }] })
+        .mockResolvedValueOnce({}); // ROLLBACK
+
+      await deleteDailyDuty(req, res);
+      expect(res.status).toHaveBeenCalledWith(409);
+    });
+
+    it("deletes daily duty cleanly and writes audit log", async () => {
+      const req = {
+        user: { id: 1, role: "ADMIN" },
+        params: { employeeId: "10", dutyDate: "2026-12-16" },
+        query: {},
+      } as unknown as AuthRequest;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() } as unknown as Response;
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [] }) // payroll
+        .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 }) // emp FOR UPDATE
+        .mockResolvedValueOnce({ rows: [{ id: 44, employee_id: 10, shift_id: 2, duty_date: "2026-12-16" }], rowCount: 1 })
+        .mockResolvedValueOnce({}) // audit
+        .mockResolvedValueOnce({}); // COMMIT
+
+      await deleteDailyDuty(req, res);
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it("bulkAssignDailyDuty acquires locks in sorted employee_id order and rolls back atomically on failure", async () => {
+      const req = {
+        user: { id: 1, role: "ADMIN" },
+        body: {
+          duty_date: "2026-12-16",
+          assignments: [
+            { employee_id: 25, shift_id: 2 },
+            { employee_id: 10, shift_id: 3 },
+          ],
+        },
+        params: {},
+        query: {},
+      } as unknown as AuthRequest;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() } as unknown as Response;
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [] }) // lock emp 10
+        .mockResolvedValueOnce({ rows: [] }) // lock emp 25
+        .mockResolvedValueOnce({ rows: [] }) // payroll 10
+        .mockResolvedValueOnce({ rows: [] }) // payroll 25
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }, { id: 25, status: "INACTIVE" }], rowCount: 2 })
+        .mockResolvedValueOnce({}); // ROLLBACK
+
+      await bulkAssignDailyDuty(req, res);
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(mockClientQuery.mock.calls[1]).toEqual(["SELECT pg_advisory_xact_lock($1, $2)", [10, 202612]]);
+      expect(mockClientQuery.mock.calls[2]).toEqual(["SELECT pg_advisory_xact_lock($1, $2)", [25, 202612]]);
+      expect(mockClientQuery.mock.calls[mockClientQuery.mock.calls.length - 1][0]).toBe("ROLLBACK");
     });
   });
 });

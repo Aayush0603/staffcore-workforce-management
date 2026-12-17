@@ -190,6 +190,10 @@ describe("F1-04 Group 1A — bulkMarkAttendance", () => {
     it("commits valid frontend payload, inserts audit log in transaction, and releases client", async () => {
       mockClientQuery
         .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [] }) // lock 101
+        .mockResolvedValueOnce({ rows: [] }) // lock 102
+        .mockResolvedValueOnce({ rows: [] }) // payroll 101
+        .mockResolvedValueOnce({ rows: [] }) // payroll 102
         .mockResolvedValueOnce({ rows: [{ id: 10 }] }) // insert emp 101
         .mockResolvedValueOnce({ rows: [] }) // conflict/skip emp 102
         .mockResolvedValueOnce({}); // COMMIT
@@ -234,6 +238,10 @@ describe("F1-04 Group 1A — bulkMarkAttendance", () => {
       try {
         mockClientQuery
           .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({ rows: [] }) // lock 101
+          .mockResolvedValueOnce({ rows: [] }) // lock 102
+          .mockResolvedValueOnce({ rows: [] }) // payroll 101
+          .mockResolvedValueOnce({ rows: [] }) // payroll 102
           .mockResolvedValueOnce({ rows: [{ id: 10 }] }) // 1st record succeeds
           .mockRejectedValueOnce(new Error("Simulated insert error")) // 2nd record fails
           .mockResolvedValueOnce({}); // ROLLBACK
@@ -266,6 +274,8 @@ describe("F1-04 Group 1A — bulkMarkAttendance", () => {
       try {
         mockClientQuery
           .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({ rows: [] }) // lock 101
+          .mockResolvedValueOnce({ rows: [] }) // payroll 101
           .mockResolvedValueOnce({ rows: [{ id: 10 }] }) // insert emp 101
           .mockResolvedValueOnce({}); // ROLLBACK
         mockInsertAuditLogInTransaction.mockRejectedValueOnce(
@@ -293,6 +303,8 @@ describe("F1-04 Group 1A — bulkMarkAttendance", () => {
         const fkError = Object.assign(new Error("FK violation"), { code: "23503" });
         mockClientQuery
           .mockResolvedValueOnce({}) // BEGIN
+          .mockResolvedValueOnce({ rows: [] }) // lock 99999
+          .mockResolvedValueOnce({ rows: [] }) // payroll 99999
           .mockRejectedValueOnce(fkError)
           .mockResolvedValueOnce({}); // ROLLBACK
 

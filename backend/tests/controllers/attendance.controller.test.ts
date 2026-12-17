@@ -44,6 +44,11 @@ vi.mock("../../src/services/attendanceMachine/shiftResolution.service", () => ({
   resolveEmployeeShiftWithClient: mockResolveEmployeeShiftWithClient,
 }));
 
+vi.mock("../../src/services/payrollLock.service", () => ({
+  lockAndCheckFinalizedPayroll: vi.fn().mockResolvedValue(null),
+  parseBusinessDatePeriod: vi.fn(() => ({ year: 2026, month: 12, lockPeriod: 202612 })),
+}));
+
 vi.mock("../../src/services/attendance/attendanceCalculation.service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/services/attendance/attendanceCalculation.service")>();
   return {
@@ -252,6 +257,7 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
         .mockResolvedValueOnce({ rows: [{ attendance_date: "2026-11-20" }] }) // CURRENT_DATE
         .mockResolvedValueOnce({ rows: [{ id: 200 }] }) // employee lookup
         .mockResolvedValueOnce({ rows: [] }) // existing attendance lookup
+        .mockResolvedValueOnce({ rows: [] }) // finalized payroll check
         .mockResolvedValueOnce({
           rows: [{ id: 2, employee_id: 200, attendance_date: "2026-11-20", check_in: "2026-11-20T09:00:00Z" }],
         }); // INSERT RETURNING
@@ -402,16 +408,18 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
         check_out_time: "2026-11-20T17:00:00Z",
       });
 
-      mockPoolQuery.mockResolvedValueOnce({
-        rows: [{
-          id: 2,
-          employee_id: 200,
-          attendance_date: "2026-11-20",
-          check_in: "2026-11-20T09:00:00Z",
-          check_out: "2026-11-20T17:00:00Z",
-          status: "PRESENT",
-        }],
-      });
+      mockPoolQuery
+        .mockResolvedValueOnce({ rows: [] }) // finalized payroll check
+        .mockResolvedValueOnce({
+          rows: [{
+            id: 2,
+            employee_id: 200,
+            attendance_date: "2026-11-20",
+            check_in: "2026-11-20T09:00:00Z",
+            check_out: "2026-11-20T17:00:00Z",
+            status: "PRESENT",
+          }],
+        });
 
       await checkOut(req, res);
 
@@ -1045,7 +1053,8 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
         call[0].includes("UPDATE attendance")
       );
       expect(updateCall).toBeDefined();
-      expect(updateCall[1][4]).toBe(1); // req.user.id, not 999 or 888
+      expect(updateCall[0]).not.toContain("fine_minutes");
+      expect(updateCall[1][3]).toBe(1); // req.user.id, not 999 or 888
     });
 
     it("locks the row using SELECT ... FOR UPDATE in the transaction", async () => {
@@ -1090,14 +1099,15 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
       const [sql, values] = updateCall;
 
       expect(sql).toContain("is_manual_override = TRUE");
-      expect(sql).toContain("override_user_id = $5");
+      expect(sql).toContain("override_user_id = $4");
       expect(sql).toContain("override_at = NOW()");
-      expect(sql).toContain("override_reason = $6");
+      expect(sql).toContain("override_reason = $5");
       expect(sql).toContain("updated_at = NOW()");
+      expect(sql).not.toContain("fine_minutes");
 
-      expect(values[4]).toBe(adminUser.id);
-      expect(values[5]).toBe("Manual duty adjustment");
-      expect(values[6]).toBe(42);
+      expect(values[3]).toBe(adminUser.id);
+      expect(values[4]).toBe("Manual duty adjustment");
+      expect(values[5]).toBe(42);
     });
 
     it("does not overwrite machine_* shadow fields or clear machine conflict flags", async () => {
@@ -1253,7 +1263,7 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
-    it("preserves validation for invalid status, negative overtime, negative fines, and invalid ID", async () => {
+    it("preserves validation for invalid status, negative overtime, and invalid ID, while ignoring fine_minutes", async () => {
       const { req: req1, res: res1 } = createMockReqRes(
         { ...validBody, status: "INVALID_STATUS" },
         adminUser,
@@ -1272,15 +1282,6 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
       await updateAttendance(req2, res2);
       expect(res2.status).toHaveBeenCalledWith(400);
 
-      const { req: req3, res: res3 } = createMockReqRes(
-        { ...validBody, fine_minutes: -5 },
-        adminUser,
-        {},
-        { id: "42" }
-      );
-      await updateAttendance(req3, res3);
-      expect(res3.status).toHaveBeenCalledWith(400);
-
       const { req: req4, res: res4 } = createMockReqRes(
         validBody,
         adminUser,
@@ -1291,6 +1292,24 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
       expect(res4.status).toHaveBeenCalledWith(400);
 
       expect(mockPoolConnect).not.toHaveBeenCalled();
+
+      // Passing fine_minutes in body does not fail or modify fine_minutes in DB
+      const { req: req5, res: res5 } = createMockReqRes(
+        { ...validBody, fine_minutes: 45 },
+        adminUser,
+        {},
+        { id: "42" }
+      );
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [{ ...sampleExistingRow, fine_minutes: 15 }], rowCount: 1 }) // SELECT FOR UPDATE
+        .mockResolvedValueOnce({ rows: [{ ...sampleUpdatedRow, fine_minutes: 15 }], rowCount: 1 }) // UPDATE
+        .mockResolvedValueOnce({ rowCount: 1 }) // audit
+        .mockResolvedValueOnce({}); // COMMIT
+      await updateAttendance(req5, res5);
+      expect(res5.status).toHaveBeenCalledWith(200);
+      const updateCall = mockClientQuery.mock.calls.find((call) => call[0].includes("UPDATE attendance"));
+      expect(updateCall[0]).not.toContain("fine_minutes");
     });
 
     it("successfully applies correction when optional remarks is omitted (treated as null)", async () => {
@@ -1929,7 +1948,7 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
       expect(mockClientRelease).toHaveBeenCalledTimes(1);
     });
 
-    it("successfully clears override, acquires employee FOR SHARE and shift FOR SHARE, resets fine_minutes, appends neutral remarks, and logs audit record", async () => {
+    it("successfully clears override, acquires employee FOR SHARE and shift FOR SHARE, preserves historical fine_minutes, appends neutral remarks, and logs audit record", async () => {
       const { req, res } = createMockReqRes(validClearBody, adminUser, {}, { id: "42" });
 
       mockClientQuery
@@ -1937,7 +1956,7 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
         .mockResolvedValueOnce({ rows: [sampleOverriddenRow], rowCount: 1 }) // attendance FOR UPDATE
         .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 }) // employees FOR SHARE
         .mockResolvedValueOnce({ rows: [{ id: 1 }], rowCount: 1 }) // shifts FOR SHARE
-        .mockResolvedValueOnce({ rows: [sampleRestoredRow], rowCount: 1 }) // UPDATE
+        .mockResolvedValueOnce({ rows: [{ ...sampleRestoredRow, fine_minutes: 30 }], rowCount: 1 }) // UPDATE
         .mockResolvedValueOnce({ rowCount: 1 }) // audit
         .mockResolvedValueOnce({}); // COMMIT
 
@@ -1948,7 +1967,7 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
         expect.objectContaining({
           success: true,
           message: expect.stringContaining("restored successfully"),
-          data: sampleRestoredRow,
+          data: { ...sampleRestoredRow, fine_minutes: 30 },
         })
       );
 
@@ -1959,10 +1978,10 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
       expect(calls[2][0]).toContain("SELECT id FROM employees WHERE id = $1 FOR SHARE"); // employee locked
       expect(calls[3][0]).toContain("SELECT id FROM shifts WHERE id = $1 FOR SHARE"); // shift locked
 
-      // Verify UPDATE query resets fine_minutes and clears override metadata
+      // Verify UPDATE query preserves historical fine_minutes and clears override metadata
       const updateCall = calls.find((c) => c[0].includes("UPDATE attendance"));
       expect(updateCall).toBeDefined();
-      expect(updateCall[0]).toContain("fine_minutes = 0");
+      expect(updateCall[0]).not.toContain("fine_minutes = 0");
       expect(updateCall[0]).toContain("is_manual_override = FALSE");
       expect(updateCall[0]).toContain("override_user_id = NULL");
       expect(updateCall[0]).toContain("override_at = NULL");
@@ -1992,7 +2011,7 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
       expect(auditPayload.previous_manual.status).toBe("HALF_DAY");
       expect(auditPayload.previous_manual.fine_minutes).toBe(30);
       expect(auditPayload.restored_machine.status).toBe("PRESENT");
-      expect(auditPayload.restored_machine.fine_minutes).toBe(0);
+      expect(auditPayload.restored_machine.fine_minutes).toBe(30);
       expect(auditPayload.remarks_diff).toEqual({
         previous: "Prior manual HR note",
         resulting: "Prior manual HR note [Manual override cleared on 2026-11-20]",

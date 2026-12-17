@@ -303,7 +303,7 @@ describe.skipIf(!isIntegrationOptIn)(
       expect(res.body.data.is_manual_override).toBe(true);
       expect(res.body.data.override_user_id).toBe(adminUser.id);
       expect(res.body.data.override_reason).toBe("Family medical emergency verification");
-      expect(res.body.data.fine_minutes).toBe(30);
+      expect(res.body.data.fine_minutes).toBe(0);
 
       // Verify directly in DB: total_hours remains 8.00 (not manually editable)
       const dbRes = await testPool.query(
@@ -316,7 +316,7 @@ describe.skipIf(!isIntegrationOptIn)(
       const row = dbRes.rows[0];
       expect(row.status).toBe("PRESENT");
       expect(row.remarks).toBe("Approved administrative review and fine");
-      expect(Number(row.fine_minutes)).toBe(30);
+      expect(Number(row.fine_minutes)).toBe(0);
       expect(Number(row.total_hours)).toBe(8.00); // Unaltered by manual override
       expect(row.is_manual_override).toBe(true);
       expect(row.override_reason).toBe("Family medical emergency verification");
@@ -376,7 +376,7 @@ describe.skipIf(!isIntegrationOptIn)(
 
         expect(row.status).toBe("PRESENT");
         expect(row.remarks).toBe("Approved administrative review and fine");
-        expect(Number(row.fine_minutes)).toBe(30);
+        expect(Number(row.fine_minutes)).toBe(0);
         expect(Number(row.overtime_hours)).toBe(0.00);
         expect(Number(row.total_hours)).toBe(8.00);
         expect(row.is_manual_override).toBe(true);
@@ -470,7 +470,7 @@ describe.skipIf(!isIntegrationOptIn)(
       expect(row.status).toBe("PRESENT");
       expect(row.remarks).toBe("Approved administrative review and fine");
       expect(Number(row.overtime_hours)).toBe(0.00);
-      expect(Number(row.fine_minutes)).toBe(30);
+      expect(Number(row.fine_minutes)).toBe(0);
       expect(Number(row.total_hours)).toBe(8.00);
       expect(row.is_manual_override).toBe(true);
 
@@ -569,7 +569,7 @@ describe.skipIf(!isIntegrationOptIn)(
       expect(overrideLog.user_id).toBe(adminUser.id);
       const overrideDetails = typeof overrideLog.details === "string" ? JSON.parse(overrideLog.details) : overrideLog.details;
       expect(overrideDetails.override_reason).toBe("Family medical emergency verification");
-      expect(overrideDetails.updated.fine_minutes).toBe(30);
+      expect(overrideDetails.updated.fine_minutes).toBe(0);
 
       expect(clearLog.action).toBe("ATTENDANCE_OVERRIDE_CLEARED");
       expect(clearLog.user_id).toBe(adminUser.id);

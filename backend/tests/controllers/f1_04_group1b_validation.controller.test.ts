@@ -246,6 +246,7 @@ describe("F1-04 Group 1B — Employee, Shift, Salary Structure & Adjustment Vali
       try {
         mockClientQuery
           .mockResolvedValueOnce({ command: "BEGIN" })
+          .mockResolvedValueOnce({ rows: [] }) // duplicate shift_name check
           .mockResolvedValueOnce({ rows: [{ id: 1, shift_name: "Day", required_hours: 8, overtime_allowed: true }] })
           .mockResolvedValueOnce({ rows: [] })
           .mockResolvedValueOnce({ command: "COMMIT" });
@@ -262,6 +263,7 @@ describe("F1-04 Group 1B — Employee, Shift, Salary Structure & Adjustment Vali
 
         mockClientQuery
           .mockResolvedValueOnce({ command: "BEGIN" })
+          .mockResolvedValueOnce({ rows: [] }) // duplicate shift_name check
           .mockRejectedValueOnce(Object.assign(new Error("dup"), { code: "23505" }))
           .mockResolvedValueOnce({ command: "ROLLBACK" });
         await shiftCtrl.createShift(ok.req, ok.res);

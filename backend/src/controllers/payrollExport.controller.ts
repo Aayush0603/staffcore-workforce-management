@@ -132,11 +132,15 @@ if (result.rows.length === 0) {
         key: "advance_amount",
         width: 15,
       },
-      {
-        header: "System Fine",
-        key: "system_fine",
-        width: 15,
-      },
+      ...(result.rows.some((row) => Number(row.system_fine || 0) > 0)
+        ? [
+            {
+              header: "Legacy System Fine",
+              key: "system_fine",
+              width: 18,
+            },
+          ]
+        : []),
       {
         header: "Total Earnings",
         key: "total_earnings",

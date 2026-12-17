@@ -255,4 +255,70 @@ describe('Migration Structural Verification Catalog Visibility', () => {
       "MISSING_COLUMN: Column 'public.audit_logs.action' does not exist."
     );
   });
+
+  it('excludes extension-owned routines via pg_depend while still flagging unexpected application routines', async () => {
+    const { client, executedQueries } = createSplitOwnershipCatalogClient();
+    const originalQuery = client.query.bind(client);
+
+    const mockRoutines = [
+      { routine_name: 'gbt_int4_consistent', isExtensionOwned: true },
+      { routine_name: 'gbtreekey4_in', isExtensionOwned: true },
+      { routine_name: 'custom_unmanaged_fn', isExtensionOwned: false },
+    ];
+
+    client.query = (async (sql: string) => {
+      executedQueries.push(sql);
+      const normalizedSql = sql.replace(/\s+/g, ' ').trim();
+      if (normalizedSql.includes('AS routine_name') && normalizedSql.includes('pg_proc')) {
+        const filtersExtensionOwned =
+          normalizedSql.includes('pg_catalog.pg_depend') &&
+          normalizedSql.includes('pg_catalog.pg_extension') &&
+          normalizedSql.includes("d.deptype = 'e'");
+        return {
+          rows: mockRoutines
+            .filter((r) => !(filtersExtensionOwned && r.isExtensionOwned))
+            .map((r) => ({ routine_name: r.routine_name })),
+        };
+      }
+      return originalQuery(sql);
+    }) as ClientBase['query'];
+
+    const result = await verifyDatabaseStructure(client);
+
+    const procQuery = executedQueries.find((q) => q.includes('pg_proc'));
+    expect(procQuery).toContain("d.classid = 'pg_catalog.pg_proc'::regclass");
+    expect(procQuery).toContain("d.refclassid = 'pg_catalog.pg_extension'::regclass");
+    expect(procQuery).toContain("d.deptype = 'e'");
+
+    expect(result.success).toBe(false);
+    expect(result.discrepancies).toEqual([
+      "UNEXPECTED_FUNCTION: Found unmanaged stored routine 'public.custom_unmanaged_fn'.",
+    ]);
+  });
+
+  it('permits Migration 009 fallback trigger and function only when hasMigration009 is true', async () => {
+    const { client } = createSplitOwnershipCatalogClient();
+    const originalQuery = client.query.bind(client);
+
+    client.query = (async (sql: string) => {
+      const normalizedSql = sql.replace(/\s+/g, ' ').trim();
+      if (normalizedSql.includes('AS routine_name') && normalizedSql.includes('pg_proc')) {
+        return { rows: [{ routine_name: 'fn_prevent_shift_assignment_overlap' }] };
+      }
+      if (normalizedSql.includes('AS trigger_name') && normalizedSql.includes('pg_trigger')) {
+        return {
+          rows: [{ trigger_name: 'trg_prevent_shift_assignment_overlap', event_object_table: 'employee_shift_assignments' }],
+        };
+      }
+      return originalQuery(sql);
+    }) as ClientBase['query'];
+
+    const resWithout009 = await verifyDatabaseStructure(client, { hasMigration009: false });
+    expect(resWithout009.success).toBe(false);
+    expect(resWithout009.discrepancies).toHaveLength(2);
+
+    const resWith009 = await verifyDatabaseStructure(client, { hasMigration009: true });
+    expect(resWith009.success).toBe(true);
+    expect(resWith009.discrepancies).toEqual([]);
+  });
 });

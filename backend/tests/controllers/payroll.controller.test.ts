@@ -310,12 +310,13 @@ describe("payroll controller", () => {
       expect(params[5]).toBe(20);
       expect(params[6]).toBe(2);
       expect(params[7]).toBe(1);
-      expect(params[8]).toBe(30);
+      expect(params[8]).toBe(0);
       expect(params[9]).toBe(8);
       expect(params[10]).toBe(24000);
       expect(params[11]).toBe(6000);
       expect(params[12]).toBe(3000);
       expect(params[13]).toBe(774.19);
+      expect(params[21]).toBe(0);
       expect(params[29]).toBe(17032.26);
       expect(params[30]).toBe(4258.06);
       expect(params[31]).toBe(2129.03);
@@ -814,8 +815,8 @@ describe("payroll controller", () => {
       expect(params[3]).toBe(600);
       // $5: systemOvertime (April 30 days: 24000/30/8 = 100/hr * 8 = 800)
       expect(params[4]).toBe(800);
-      // $6: systemFine (April 30 days: 33000/30/8 = 137.5/hr * 0.5 = 68.75)
-      expect(params[5]).toBe(68.75);
+      // $6: systemFine is retired and must be 0 even when historical fine_minutes > 0
+      expect(params[5]).toBe(0);
       // $10: minusHra preserved = 150
       expect(params[9]).toBe(150);
       // $11: plusOtDifference preserved = 75

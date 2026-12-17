@@ -6,7 +6,7 @@ export interface PayrollCalculationInput {
   presentDays: number;
   halfDays: number;
   paidLeaves: number;
-  fineMinutes: number;
+  fineMinutes?: number;
   overtimeHours: number;
 
   basic: number;
@@ -52,7 +52,7 @@ export function calculatePayroll(
   }
 
   for (const [field, value] of Object.entries(input)) {
-    if (field === "minusHra" || field === "plusOtDifference") {
+    if (field === "minusHra" || field === "plusOtDifference" || (field === "fineMinutes" && value === undefined)) {
       continue;
     }
     if (!Number.isFinite(value) || value < 0) {
@@ -98,13 +98,8 @@ export function calculatePayroll(
     input.overtimeHours * overtimeHourlyRate,
   );
 
-  // Preserve the existing system-fine basis pending a separate policy decision.
-  const fineHourlyRate =
-    grossSalary / input.daysInMonth / 8;
-
-  const systemFine = roundToTwo(
-    fineHourlyRate * (input.fineMinutes / 60),
-  );
+  // Late-minute-based fine deductions are retired by approved hospital policy.
+  const systemFine = 0;
 
   const totalEarnings = roundToTwo(
     earnedSalary +
@@ -119,7 +114,6 @@ export function calculatePayroll(
       input.pf +
       input.advanceAmount +
       input.pt +
-      systemFine +
       input.salaryDeduction,
   );
 
@@ -137,7 +131,7 @@ export function calculatePayroll(
     presentDays: input.presentDays,
     halfDays: input.halfDays,
     paidLeaves: input.paidLeaves,
-    fineMinutes: input.fineMinutes,
+    fineMinutes: 0,
     overtimeHours: input.overtimeHours,
 
     basic: input.basic,

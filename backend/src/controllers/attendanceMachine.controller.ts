@@ -7,6 +7,10 @@ import {
   ingestRawAgentPunches,
 } from "../services/attendanceMachine/agentRawIngestion.service";
 import {
+  requeueQuarantinedAttendanceJobs,
+} from "../services/attendanceMachine/attendanceQueue.service";
+import { AuthRequest } from "../middleware/auth.middleware";
+import {
   isOdbcUnavailableError,
   loadOdbcModule,
 } from "../services/attendanceMachine/essl/reader/odbcLoader";
@@ -306,6 +310,112 @@ export const agentSyncController = async (
     res.status(500).json({
       success: false,
       message: "Failed to persist raw attendance punches.",
+    });
+  }
+};
+
+const isValidIsoDateOnly = (value: unknown): value is string => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+/**
+ * POST /api/attendance-machine/requeue-quarantined
+ *
+ * Explicitly requeues eligible QUARANTINED attendance processing jobs.
+ * ADMIN-only and auditable.
+ */
+export const requeueQuarantinedController = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const authUser = (req as AuthRequest).user;
+    if (!authUser?.id || authUser.role !== "ADMIN") {
+      res.status(authUser?.id ? 403 : 401).json({
+        success: false,
+        message: authUser?.id ? "Forbidden: Insufficient privileges" : "Authentication required",
+      });
+      return;
+    }
+
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid request body.",
+      });
+      return;
+    }
+
+    const { start_date, end_date, employee_id } = req.body as {
+      start_date?: unknown;
+      end_date?: unknown;
+      employee_id?: unknown;
+    };
+
+    if (!isValidIsoDateOnly(start_date) || !isValidIsoDateOnly(end_date)) {
+      res.status(400).json({
+        success: false,
+        message: "start_date and end_date must be valid YYYY-MM-DD dates.",
+      });
+      return;
+    }
+
+    if (start_date > end_date) {
+      res.status(400).json({
+        success: false,
+        message: "start_date cannot be after end_date.",
+      });
+      return;
+    }
+
+    const rangeDays =
+      (Date.parse(`${end_date}T00:00:00Z`) - Date.parse(`${start_date}T00:00:00Z`)) / 86400000 + 1;
+    if (rangeDays > 31) {
+      res.status(400).json({
+        success: false,
+        message: "Requeue date range cannot exceed 31 days.",
+      });
+      return;
+    }
+
+    let parsedEmployeeId: number | undefined;
+    if (employee_id !== undefined && employee_id !== null) {
+      if (
+        typeof employee_id !== "number" ||
+        !Number.isInteger(employee_id) ||
+        !Number.isSafeInteger(employee_id) ||
+        employee_id <= 0
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "employee_id must be a positive integer.",
+        });
+        return;
+      }
+      parsedEmployeeId = employee_id;
+    }
+
+    const result = await requeueQuarantinedAttendanceJobs({
+      startDate: start_date,
+      endDate: end_date,
+      employeeId: parsedEmployeeId,
+      adminUserId: Number(authUser.id),
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Quarantined attendance jobs evaluated for requeue.",
+      data: result,
+    });
+  } catch (error) {
+    console.error("Failed to requeue quarantined attendance jobs:", error);
+    res.status(500).json({
+      success: false,
+      message: "Failed to requeue quarantined attendance jobs.",
     });
   }
 };

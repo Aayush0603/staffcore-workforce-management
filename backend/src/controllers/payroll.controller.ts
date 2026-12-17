@@ -590,7 +590,6 @@ export const generatePayroll = async (
       let presentDays = 0;
       let halfDays = 0;
       let paidLeaves = 0;
-      let fineMinutes = 0;
 
       for (const row of attendanceRows) {
         if (row.status === "PRESENT") {
@@ -599,10 +598,6 @@ export const generatePayroll = async (
           halfDays++;
         } else if (row.status === "PAID_LEAVE") {
           paidLeaves++;
-        }
-        const rowFine = Number(row.fine_minutes || 0);
-        if (Number.isFinite(rowFine)) {
-          fineMinutes += rowFine;
         }
       }
 
@@ -764,7 +759,7 @@ export const generatePayroll = async (
         presentDays,
         halfDays,
         paidLeaves,
-        fineMinutes,
+        fineMinutes: 0,
         overtimeHours: payableOvertimeHours,
         basic,
         hra,
@@ -1141,7 +1136,7 @@ export const updatePayrollForEmployee = async (
       presentDays: Number(payroll.present_days || 0),
       halfDays: Number(payroll.half_days || 0),
       paidLeaves: Number(payroll.paid_leaves || 0),
-      fineMinutes: Number(payroll.fine_minutes || 0),
+      fineMinutes: 0,
       overtimeHours: effectivePayableOvertimeHours,
       basic: Number(payroll.basic || 0),
       hra: Number(payroll.hra || 0),

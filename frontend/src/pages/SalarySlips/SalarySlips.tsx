@@ -943,32 +943,34 @@ const payrollYears = Array.from(
           </Typography>
         </Box>
 
-        <Box
-          sx={{
-            display: "flex",
-            justifyContent: "space-between",
-            mb: 2,
-          }}
-        >
-          <Typography sx={{ color: "#4b5563" }}>
-            Late Deduction:
-          </Typography>
-
-          <Typography
+        {Number(selectedSlip.system_fine || 0) > 0 && (
+          <Box
             sx={{
-              color: "#111827",
-              fontWeight: 600,
+              display: "flex",
+              justifyContent: "space-between",
+              mb: 2,
             }}
           >
-            ₹
-            {Number(
-              selectedSlip.system_fine || 0
-            ).toLocaleString("en-IN", {
-              minimumFractionDigits: 2,
-              maximumFractionDigits: 2,
-            })}
-          </Typography>
-        </Box>
+            <Typography sx={{ color: "#4b5563" }}>
+              Late Deduction (Legacy):
+            </Typography>
+
+            <Typography
+              sx={{
+                color: "#111827",
+                fontWeight: 600,
+              }}
+            >
+              ₹
+              {Number(
+                selectedSlip.system_fine || 0
+              ).toLocaleString("en-IN", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+            </Typography>
+          </Box>
+        )}
 
         {/* Total Deductions */}
 

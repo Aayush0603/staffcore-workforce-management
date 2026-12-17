@@ -150,85 +150,132 @@ describe("Attendance Queue Transactional Integration Tests (Local PostgreSQL)", 
     );
   });
 
-  afterAll(async () => {
-    if (!pool) return;
-    let client: PoolClient | null = null;
-    try {
-      client = await pool.connect();
-      await client.query("BEGIN");
 
-      // 1. Delete queue jobs created by this run (exact primary keys in reverse FK order)
-      const queueJobIds = Array.from(trackedQueueJobIds);
-      if (queueJobIds.length > 0) {
-        await client.query(
-          `DELETE FROM public.attendance_processing_jobs WHERE id = ANY($1::int[])`,
-          [queueJobIds]
-        );
-      }
+afterAll(async () => {
+  if (!pool) return;
 
-      // 2. Delete raw staging punches created by this run (exact primary keys in reverse FK order)
-      const rawPunchIds = Array.from(trackedRawPunchIds);
-      if (rawPunchIds.length > 0) {
-        await client.query(
-          `DELETE FROM attendance_machine_sqlserver_punches WHERE id = ANY($1::int[])`,
-          [rawPunchIds]
-        );
-      }
+  let client: PoolClient | null = null;
 
-      // 3. Delete machine mappings created by this run (exact primary keys in reverse FK order)
-      const mappingIds = Array.from(trackedMappingIds);
-      if (mappingIds.length > 0) {
-        await client.query(
-          `DELETE FROM employee_attendance_machine_mappings WHERE id = ANY($1::int[])`,
-          [mappingIds]
-        );
-      }
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
 
-      // 4. Delete employees created by this run (exact primary keys in reverse FK order)
-      const employeeIds = tracked?.employeeIds ? Array.from(new Set(tracked.employeeIds)) : [];
-      if (employeeIds.length > 0) {
-        await client.query(`DELETE FROM employees WHERE id = ANY($1::int[])`, [
-          employeeIds,
-        ]);
-      }
+    const employeeIds = tracked?.employeeIds
+      ? Array.from(new Set(tracked.employeeIds))
+      : [];
 
-      // 5. Delete departments created by this run (exact primary keys in reverse FK order)
-      const departmentIds = tracked?.departmentIds ? Array.from(new Set(tracked.departmentIds)) : [];
-      if (departmentIds.length > 0) {
-        await client.query(
-          `DELETE FROM departments WHERE id = ANY($1::int[])`,
-          [departmentIds]
-        );
-      }
+    // 1. Delete queue jobs created by this run (exact IDs)
+    const queueJobIds = Array.from(trackedQueueJobIds);
 
-      await client.query("COMMIT");
-      console.log(`[QUEUE_INTEGRATION_TEST] Exact-ID teardown completed successfully for runId: ${tracked?.runId}`);
-    } catch (e) {
-      if (client) {
-        try {
-          await client.query("ROLLBACK");
-        } catch (rbErr) {
-          console.error("[QUEUE_INTEGRATION_TEST] Cleanup rollback error:", rbErr);
-        }
-      }
-      console.error(`[QUEUE_INTEGRATION_TEST] Cleanup failed for runId: ${tracked?.runId}:`, e);
-      throw e;
-    } finally {
-      if (client) {
-        try {
-          client.release();
-        } catch (relErr) {
-          console.error("[QUEUE_INTEGRATION_TEST] Error releasing cleanup client:", relErr);
-        }
-      }
-      activeIntegrationPool = null;
+    if (queueJobIds.length > 0) {
+      await client.query(
+        `DELETE FROM public.attendance_processing_jobs
+         WHERE id = ANY($1::int[])`,
+        [queueJobIds]
+      );
+    }
+
+    // 2. Delete raw staging punches created by this run (exact IDs)
+    const rawPunchIds = Array.from(trackedRawPunchIds);
+
+    if (rawPunchIds.length > 0) {
+      await client.query(
+        `DELETE FROM attendance_machine_sqlserver_punches
+         WHERE id = ANY($1::int[])`,
+        [rawPunchIds]
+      );
+    }
+
+    // 3. Fallback cleanup scoped to this run's employees
+    if (employeeIds.length > 0) {
+      await client.query(
+        `DELETE FROM public.attendance_processing_jobs
+         WHERE employee_id = ANY($1::int[])`,
+        [employeeIds]
+      );
+
+      await client.query(
+        `DELETE FROM attendance_machine_sqlserver_punches
+         WHERE employee_id = ANY($1::int[])`,
+        [employeeIds]
+      );
+
+      await client.query(
+        `DELETE FROM employee_attendance_machine_mappings
+         WHERE employee_id = ANY($1::int[])`,
+        [employeeIds]
+      );
+    }
+
+    // 4. Delete machine mappings created by this run (exact IDs)
+    const mappingIds = Array.from(trackedMappingIds);
+
+    if (mappingIds.length > 0) {
+      await client.query(
+        `DELETE FROM employee_attendance_machine_mappings
+         WHERE id = ANY($1::int[])`,
+        [mappingIds]
+      );
+    }
+
+    // 5. Delete employees created by this run
+    if (employeeIds.length > 0) {
+      await client.query(
+        `DELETE FROM employees WHERE id = ANY($1::int[])`,
+        [employeeIds]
+      );
+    }
+
+    // 6. Delete departments created by this run
+    const departmentIds = tracked?.departmentIds
+      ? Array.from(new Set(tracked.departmentIds))
+      : [];
+
+    if (departmentIds.length > 0) {
+      await client.query(
+        `DELETE FROM departments WHERE id = ANY($1::int[])`,
+        [departmentIds]
+      );
+    }
+
+    await client.query("COMMIT");
+
+    console.log(
+      `[QUEUE_INTEGRATION_TEST] Teardown completed successfully for runId: ${tracked?.runId}`
+    );
+  } catch (e) {
+    if (client) {
       try {
-        await pool.end();
-      } catch (poolEndErr) {
-        console.error("[QUEUE_INTEGRATION_TEST] Error ending pool:", poolEndErr);
+        await client.query("ROLLBACK");
+      } catch (rbErr) {
+        console.error("[QUEUE_INTEGRATION_TEST] Cleanup rollback error:", rbErr);
       }
     }
-  });
+
+    console.error(
+      `[QUEUE_INTEGRATION_TEST] Cleanup failed for runId: ${tracked?.runId}:`,
+      e
+    );
+
+    throw e;
+  } finally {
+    if (client) {
+      client.release();
+    }
+
+    activeIntegrationPool = null;
+
+    try {
+      await pool.end();
+    } catch (poolEndErr) {
+      console.error(
+        "[QUEUE_INTEGRATION_TEST] Error ending pool:",
+        poolEndErr
+      );
+    }
+  }
+});
+
 
   it("1. Explicit new-versus-duplicate detection (isInserted = true vs false)", async () => {
     const punchTime = new Date("2026-10-20T04:00:00.000Z"); // 09:30 IST

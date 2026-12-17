@@ -463,17 +463,23 @@ describe("Attendance Queue Worker Integration Tests (Local PostgreSQL)", () => {
     await insertTrackedPunch(emp1Id, `CODE_W1_${tracked.runId}`, TEST_DEVICE_SERIAL, "2026-10-17 02:30:00.000", "in");
     await insertTrackedPunch(emp1Id, `CODE_W1_${tracked.runId}`, TEST_DEVICE_SERIAL, "2026-10-17 11:30:00.000", "out");
 
-    // Insert job in PROCESSING with lease expired 10 minutes ago
-    const expiredToken = "99999999-9999-9999-9999-999999999999";
-    const expiredLease = new Date(Date.now() - 600000);
-    const jobId = await insertTrackedQueueJob(
-      emp1Id,
-      workDate,
-      "PROCESSING",
-      0,
-      expiredToken,
-      expiredLease
-    );
+   // Insert job in PROCESSING, then expire its lease using PostgreSQL's clock.
+const expiredToken = "99999999-9999-9999-9999-999999999999";
+const jobId = await insertTrackedQueueJob(
+  emp1Id,
+  workDate,
+  "PROCESSING",
+  0,
+  expiredToken,
+  null
+);
+
+await pool.query(
+  `UPDATE public.attendance_processing_jobs
+   SET lease_expires_at = NOW() - INTERVAL '10 minutes'
+   WHERE id = $1`,
+  [jobId]
+);
 
     // Worker polls and reclaims expired job
     const batchResult = await processNextBatch(pool, { batchSize: 5, leaseSeconds: 60 });
@@ -591,7 +597,15 @@ describe("Attendance Queue Worker Integration Tests (Local PostgreSQL)", () => {
       // 7. Verify queue job state in PostgreSQL database: NOT COMPLETED, status RETRY, claim cleared
       const dbJob = (
         await pool.query(
-          `SELECT status, retry_count, claim_token, lease_expires_at, last_error FROM public.attendance_processing_jobs WHERE id = $1`,
+          `SELECT
+   status,
+   retry_count,
+   claim_token,
+   lease_expires_at,
+   (lease_expires_at > NOW()) AS lease_is_future,
+   last_error
+ FROM public.attendance_processing_jobs
+ WHERE id = $1`,
           [jobId]
         )
       ).rows[0];
@@ -601,7 +615,7 @@ describe("Attendance Queue Worker Integration Tests (Local PostgreSQL)", () => {
       expect(Number(dbJob.retry_count)).toBe(1);
       expect(dbJob.claim_token).toBeNull();
       expect(dbJob.lease_expires_at).not.toBeNull();
-      expect(new Date(dbJob.lease_expires_at).getTime()).toBeGreaterThan(Date.now());
+      expect(dbJob.lease_is_future).toBe(true);
       expect(dbJob.last_error).toContain("Controlled test database failure during attendance persistence");
     } finally {
       // Restore original query method and release method in all cases before releasing to shared pool

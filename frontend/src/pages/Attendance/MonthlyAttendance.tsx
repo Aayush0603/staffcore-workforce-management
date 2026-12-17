@@ -568,7 +568,6 @@ const MonthlyAttendance = () => {
           row["Unmarked"] = summary.unmarked;
           row["Missing Checkout"] = summary.missingCheckout;
           row["OT Hours"] = Number(summary.overtime.toFixed(2));
-          row["Fine Minutes"] = summary.fine;
           row["Remarks"] = getEmployeeRecords(employee.employee_code)
             .map((item) => item.remarks || "")
             .filter(Boolean)
@@ -593,7 +592,6 @@ const MonthlyAttendance = () => {
           "Unmarked",
           "Missing Checkout",
           "OT Hours",
-          "Fine Minutes",
           "Remarks",
         ];
 

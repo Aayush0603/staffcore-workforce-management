@@ -500,7 +500,10 @@ describe("F1-04 Group 2B — Employee, Compensation & Attendance Deletion Auditi
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
         .mockResolvedValueOnce({ rows: [{ id: 55, employee_id: 101, attendance_date: "2026-12-05" }] })
-        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [] }) // payroll
+        .mockResolvedValueOnce({ rows: [{ id: 55, employee_id: 101, attendance_date: "2026-12-05" }] })
+        .mockResolvedValueOnce({ rows: [] }) // audit
         .mockResolvedValueOnce({ command: "COMMIT" });
 
       const ok = createReqRes({}, { id: "55" });
@@ -518,6 +521,9 @@ describe("F1-04 Group 2B — Employee, Compensation & Attendance Deletion Auditi
       mockClientQuery.mockReset();
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
+        .mockResolvedValueOnce({ rows: [{ id: 55, employee_id: 101, attendance_date: "2026-12-05" }] })
+        .mockResolvedValueOnce({ rows: [] }) // lock
+        .mockResolvedValueOnce({ rows: [] }) // payroll
         .mockResolvedValueOnce({ rows: [{ id: 55, employee_id: 101, attendance_date: "2026-12-05" }] })
         .mockRejectedValueOnce(new Error("Audit fail"))
         .mockResolvedValueOnce({ command: "ROLLBACK" });

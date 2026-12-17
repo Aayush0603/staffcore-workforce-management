@@ -3,6 +3,7 @@ import defaultPool from "../../config/db";
 import { resolveEmployeeShiftWithClient } from "./shiftResolution.service";
 import { processTransactionsWithClient } from "./attendanceMachineProcessor.service";
 import { syncAttendanceToDatabaseWithClient } from "./attendanceSync.service";
+import { lockAndCheckFinalizedPayroll } from "../payrollLock.service";
 import { MachineTransaction, ShiftMapping } from "./types";
 import { getPreviousLocalWorkDate } from "./attendanceQueue.service";
 
@@ -430,6 +431,11 @@ export async function processClaimedJob(
   try {
     await tx2Client.query("BEGIN");
 
+    // Canonical lock order: advisory lock -> payroll check -> job fence -> attendance
+    const finalizedConflict = await lockAndCheckFinalizedPayroll(tx2Client, [
+      { employeeId: job.employeeId, startDate: job.workDate },
+    ]);
+
     // Atomic Ownership Fence
     const fenceQuery = `
       SELECT id
@@ -456,6 +462,34 @@ export async function processClaimedJob(
         workDate: job.workDate,
         outcome: "SKIPPED_LOST_OWNERSHIP",
         error: "Atomic commit fence rejected: lease expired or version modified.",
+      };
+    }
+
+    if (finalizedConflict) {
+      await tx2Client.query(
+        `
+        UPDATE public.attendance_processing_jobs
+        SET status = 'QUARANTINED',
+            claim_token = NULL,
+            claimed_at = NULL,
+            lease_expires_at = NULL,
+            last_error = $2,
+            version = version + 1,
+            updated_at = NOW()
+        WHERE id = $1::integer
+        `,
+        [
+          job.id,
+          `Cannot modify attendance for ${job.workDate}: finalized payroll already exists for ${finalizedConflict.payroll_month}/${finalizedConflict.payroll_year}.`,
+        ]
+      );
+      await tx2Client.query("COMMIT");
+      return {
+        jobId: job.id,
+        employeeId: job.employeeId,
+        workDate: job.workDate,
+        outcome: "QUARANTINED",
+        error: `Cannot modify attendance for ${job.workDate}: finalized payroll already exists.`,
       };
     }
 

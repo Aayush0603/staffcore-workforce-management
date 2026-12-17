@@ -249,6 +249,7 @@ describe("SQL Server attendance synchronization coordinator", () => {
     expect(mockSyncAttendance).toHaveBeenCalledWith(
       fakeClient,
       [sampleAttendance],
+      { enforcePayrollLock: true },
     );
 
     expect(mockQuery).toHaveBeenCalledWith(

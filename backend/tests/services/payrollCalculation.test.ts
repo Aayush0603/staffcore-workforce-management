@@ -56,21 +56,22 @@ describe("payroll calculation service", () => {
     expect(result.systemOvertime).toBe(40.32);
   });
 
-  it("calculates system fine using the existing gross-salary basis", () => {
+  it("returns zero systemFine even when fineMinutes is provided", () => {
     const result = calculatePayroll(validInput);
 
-    // 6500 / 31 / 8 = hourly rate; 60 minutes = 26.21.
-    expect(result.systemFine).toBe(26.21);
+    expect(result.fineMinutes).toBe(0);
+    expect(result.systemFine).toBe(0);
   });
 
   it("calculates earnings, deductions and net salary with strict component sum consistency", () => {
     const result = calculatePayroll(validInput);
 
     // earnedSalary (4612.91) + systemOvertime (40.32) + bonus (100) + specialAllowance (50) = 4803.23
+    // totalDeductions = electricity (50) + lic (25) + pf (30) + advance (20) + pt (10) + salaryDeduction (20) = 155
     expect(result.totalEarnings).toBe(4803.23);
-    expect(result.totalDeductions).toBe(181.21);
-    expect(result.netPayAmount).toBe(4622.02);
-    expect(result.netSalary).toBe(4622.02);
+    expect(result.totalDeductions).toBe(155);
+    expect(result.netPayAmount).toBe(4648.23);
+    expect(result.netSalary).toBe(4648.23);
 
     // Verify exact equality of components and earnings
     const sumOfComponents = result.earnedBasic + result.earnedHra + result.earnedAllowance;
@@ -143,7 +144,7 @@ describe("payroll calculation service", () => {
     ).toThrow("Payable days cannot exceed the calendar days in the month.");
   });
 
-  it("strictly enforces basic-salary for overtime and gross-salary for fines", () => {
+  it("strictly enforces basic-salary for overtime and excludes fine deductions", () => {
     const inputWithDistinctRates: PayrollCalculationInput = {
       ...validInput,
       daysInMonth: 30,
@@ -157,12 +158,8 @@ describe("payroll calculation service", () => {
     const result = calculatePayroll(inputWithDistinctRates);
 
     // Basic hourly rate = 24000 / 30 / 8 = 100/hr -> 10 hours * 100 = 1000
-    // If gross were used: 48000 / 30 / 8 = 200/hr -> 10 hours * 200 = 2000
     expect(result.systemOvertime).toBe(1000);
-
-    // Fine uses gross hourly rate: 48000 / 30 / 8 = 200/hr -> 60 mins = 200
-    // If basic were used: 100/hr -> 60 mins = 100
-    expect(result.systemFine).toBe(200);
+    expect(result.systemFine).toBe(0);
   });
 
   it("guarantees component sum equality across awkward fractional splits", () => {
@@ -199,9 +196,9 @@ describe("payroll calculation service", () => {
 
     expect(result.minusHra).toBe(100);
     expect(result.plusOtDifference).toBe(50);
-    // netPayAmount = 4622.02 -> netSalary = 4622.02 - 100 + 50 = 4572.02
-    expect(result.netPayAmount).toBe(4622.02);
-    expect(result.netSalary).toBe(4572.02);
+    // netPayAmount = 4648.23 -> netSalary = 4648.23 - 100 + 50 = 4598.23
+    expect(result.netPayAmount).toBe(4648.23);
+    expect(result.netSalary).toBe(4598.23);
   });
 
   it("accepts signed (positive and negative) finite minusHra and plusOtDifference values", () => {
@@ -215,9 +212,9 @@ describe("payroll calculation service", () => {
 
     expect(result.minusHra).toBe(-100);
     expect(result.plusOtDifference).toBe(-50);
-    // netPayAmount = 4622.02 -> netSalary = 4622.02 - (-100) + (-50) = 4672.02
-    expect(result.netPayAmount).toBe(4622.02);
-    expect(result.netSalary).toBe(4672.02);
+    // netPayAmount = 4648.23 -> netSalary = 4648.23 - (-100) + (-50) = 4698.23
+    expect(result.netPayAmount).toBe(4648.23);
+    expect(result.netSalary).toBe(4698.23);
   });
 
   it("rejects non-finite minusHra or plusOtDifference values", () => {

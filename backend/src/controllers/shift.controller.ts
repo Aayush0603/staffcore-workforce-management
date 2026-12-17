@@ -137,6 +137,26 @@ export const createShift = async (
     await client.query("BEGIN");
     transactionStarted = true;
 
+    const existingShift = await client.query(
+      `
+      SELECT id
+      FROM shifts
+      WHERE LOWER(BTRIM(shift_name)) = LOWER(BTRIM($1))
+      LIMIT 1
+      `,
+      [shift_name]
+    );
+
+    if (existingShift.rows.length > 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(409).json({
+        success: false,
+        message: "Shift name already exists",
+      });
+      return;
+    }
+
     const result = await client.query(
       `
       INSERT INTO shifts
@@ -622,7 +642,7 @@ export const getCurrentShift = async (
 
     res.status(200).json({
       success: true,
-      data: result.rows[0]
+      data: result.rows[0] ?? null
     });
 
   } catch (error) {

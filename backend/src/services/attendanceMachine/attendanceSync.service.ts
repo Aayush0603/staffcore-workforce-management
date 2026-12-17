@@ -11,6 +11,7 @@ import {
 import {
   calculateAttendanceFromHours,
 } from "../attendance/attendanceCalculation.service";
+import { lockAndCheckFinalizedPayroll } from "../payrollLock.service";
 
 export interface AttendanceSyncResult {
   processed: number;
@@ -309,6 +310,7 @@ export const syncAttendanceToDatabaseWithClient =
   async (
     client: PoolClient,
     processedRecords: ProcessedAttendance[],
+    options?: { enforcePayrollLock?: boolean },
   ): Promise<AttendanceSyncResult> => {
     const result: AttendanceSyncResult = {
       processed:
@@ -416,6 +418,24 @@ export const syncAttendanceToDatabaseWithClient =
           });
 
           continue;
+        }
+
+        if (options?.enforcePayrollLock) {
+          const finalizedConflict = await lockAndCheckFinalizedPayroll(client, [
+            { employeeId: record.employeeId, startDate: record.workDate },
+          ]);
+
+          if (finalizedConflict) {
+            result.errors++;
+            result.details.push({
+              employeeId: record.employeeId,
+              machineUserId: record.machineUserId,
+              workDate: record.workDate,
+              action: "ERROR",
+              message: `Cannot modify attendance for ${record.workDate}: finalized payroll already exists for ${finalizedConflict.payroll_month}/${finalizedConflict.payroll_year}.`,
+            });
+            continue;
+          }
         }
 
         /*
@@ -572,7 +592,75 @@ export const syncAttendanceToDatabaseWithClient =
           }
 
           /*
-           * Normal attendance (no active manual override):
+           * Non-manual, non-machine-generated record (e.g., checkIn / bulkMarkAttendance):
+           * Preserve primary attendance columns; update machine_* shadow columns and flag conflict if status differs.
+           */
+          const isExplicitNonMachineRow =
+            existingRow.machine_status === null &&
+            (existingRow.machine_check_in === null ||
+              existingRow.machine_check_in === undefined);
+
+          if (isExplicitNonMachineRow) {
+            const machineStatus = hasValidShift
+              ? calculateAttendanceFromHours(
+                  Math.max(record.totalHours, Number(existingRow.machine_total_hours) || 0),
+                  record.requiredHours!,
+                ).status
+              : record.attendanceStatus;
+            const machineOvertimeHours = hasValidShift
+              ? calculateAttendanceFromHours(
+                  Math.max(record.totalHours, Number(existingRow.machine_total_hours) || 0),
+                  record.requiredHours!,
+                ).overtimeHours
+              : record.overtimeHours;
+            const hasConflict =
+              Boolean(existingRow.status) &&
+              existingRow.status !== "UNMARKED" &&
+              existingRow.status !== machineStatus;
+
+            await client.query(
+              `
+              UPDATE attendance
+              SET
+                machine_check_in = $1,
+                machine_check_out = $2,
+                machine_total_hours = $3,
+                machine_overtime_hours = $4,
+                machine_status = $5,
+                has_machine_conflict = $6,
+                conflict_details = $7,
+                updated_at = NOW()
+              WHERE id = $8
+              `,
+              [
+                record.checkIn,
+                record.checkOut,
+                record.totalHours,
+                machineOvertimeHours,
+                machineStatus,
+                hasConflict,
+                hasConflict
+                  ? `Machine status (${machineStatus}) differs from existing non-machine attendance (${existingRow.status}).`
+                  : null,
+                existingRow.id,
+              ],
+            );
+
+            result.updated++;
+            result.details.push({
+              employeeId: record.employeeId,
+              machineUserId: record.machineUserId,
+              workDate: record.workDate,
+              action: "UPDATED",
+              message: hasConflict
+                ? "Non-machine attendance preserved with machine conflict flagged."
+                : "Non-machine attendance preserved; machine shadow columns populated.",
+            });
+            continue;
+          }
+
+          /*
+           * Machine-generated attendance (no active manual override):
            * update machine-generated values on both primary and shadow columns.
            */
           const existingHours = Number(existingRow.total_hours) || 0;

@@ -23,6 +23,9 @@ export interface TrackedFixtures {
   salaryStructureIds: number[];
   payrollAdjustmentIds: number[];
   attendanceJobIds: number[];
+  rawPunchIds?: number[];
+  categoryIds: number[];
+  categoryAssignmentIds: number[];
 }
 
 export function createEmptyTrackedFixtures(runId: string): TrackedFixtures {
@@ -40,6 +43,9 @@ export function createEmptyTrackedFixtures(runId: string): TrackedFixtures {
     salaryStructureIds: [],
     payrollAdjustmentIds: [],
     attendanceJobIds: [],
+    rawPunchIds: [],
+    categoryIds: [],
+    categoryAssignmentIds: [],
   };
 }
 
@@ -179,6 +185,48 @@ export async function assignTestShift(
   );
   const id = res.rows[0].id;
   tracked.shiftAssignmentIds.push(id);
+  return id;
+}
+
+export async function createTestEmployeeCategory(
+  poolOrClient: Pool | PoolClient,
+  tracked: TrackedFixtures,
+  code: string,
+  name: string,
+  isOvertimeEligible = false
+): Promise<number> {
+  const res = await poolOrClient.query<{ id: number }>(
+    `INSERT INTO employee_categories
+       (code, name, is_overtime_eligible)
+     VALUES ($1, $2, $3)
+     RETURNING id`,
+    [code, name, isOvertimeEligible]
+  );
+
+  const id = res.rows[0].id;
+  tracked.categoryIds.push(id);
+  return id;
+}
+
+export async function assignTestEmployeeCategory(
+  poolOrClient: Pool | PoolClient,
+  tracked: TrackedFixtures,
+  employeeId: number,
+  categoryId: number,
+  effectiveFrom: string,
+  assignedBy: number,
+  effectiveTo?: string | null
+): Promise<number> {
+  const res = await poolOrClient.query<{ id: number }>(
+    `INSERT INTO employee_category_assignments
+       (employee_id, category_id, effective_from, effective_to, assigned_by)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id`,
+    [employeeId, categoryId, effectiveFrom, effectiveTo ?? null, assignedBy]
+  );
+
+  const id = res.rows[0].id;
+  tracked.categoryAssignmentIds.push(id);
   return id;
 }
 
@@ -407,14 +455,15 @@ export async function cleanupTrackedFixtures(
   try {
     await client.query("BEGIN");
 
-    // 1. Audit logs referencing tracked attendance records, user-management records, or authored by tracked users
-    if (tracked.attendanceIds.length > 0 || tracked.userIds.length > 0) {
+    // 1. Audit logs referencing tracked attendance records, user-management records, tracked IDs, or authored by tracked users
+    if (tracked.attendanceIds.length > 0 || tracked.userIds.length > 0 || tracked.auditLogIds.length > 0) {
       const res = await client.query(
         `DELETE FROM audit_logs
          WHERE (module = 'ATTENDANCE' AND record_id = ANY($1::int[]))
             OR (module = 'USER_MANAGEMENT' AND record_id = ANY($2::int[]))
-            OR (user_id = ANY($2::int[]))`,
-        [tracked.attendanceIds, tracked.userIds]
+            OR (user_id = ANY($2::int[]))
+            OR (id = ANY($3::int[]))`,
+        [tracked.attendanceIds, tracked.userIds, tracked.auditLogIds]
       );
       deletedCounts.auditLogs = res.rowCount ?? 0;
     }
@@ -446,13 +495,21 @@ export async function cleanupTrackedFixtures(
       deletedCounts.salaryStructures = res.rowCount ?? 0;
     }
 
-    // 5. Attendance processing jobs
+    // 5. Attendance processing jobs & raw SQL Server punches
     if (tracked.attendanceJobIds.length > 0) {
       const res = await client.query(
         `DELETE FROM attendance_processing_jobs WHERE id = ANY($1::int[])`,
         [tracked.attendanceJobIds]
       );
       deletedCounts.attendanceJobs = res.rowCount ?? 0;
+    }
+
+    if (tracked.rawPunchIds && tracked.rawPunchIds.length > 0) {
+      const res = await client.query(
+        `DELETE FROM attendance_machine_sqlserver_punches WHERE id = ANY($1::int[])`,
+        [tracked.rawPunchIds]
+      );
+      deletedCounts.rawPunches = res.rowCount ?? 0;
     }
 
     // 6. Attendance records
@@ -462,6 +519,25 @@ export async function cleanupTrackedFixtures(
         [tracked.attendanceIds]
       );
       deletedCounts.attendance = res.rowCount ?? 0;
+    }
+
+        // 6a. Employee category assignments
+    if (tracked.categoryAssignmentIds.length > 0 || tracked.employeeIds.length > 0) {
+      const res = await client.query(
+        `DELETE FROM employee_category_assignments
+         WHERE id = ANY($1::int[]) OR employee_id = ANY($2::int[])`,
+        [tracked.categoryAssignmentIds, tracked.employeeIds]
+      );
+      deletedCounts.categoryAssignments = res.rowCount ?? 0;
+    }
+
+    // 6b. Test-created employee categories
+    if (tracked.categoryIds.length > 0) {
+      const res = await client.query(
+        `DELETE FROM employee_categories WHERE id = ANY($1::int[])`,
+        [tracked.categoryIds]
+      );
+      deletedCounts.categories = res.rowCount ?? 0;
     }
 
     // 7. Daily duties

@@ -17,6 +17,10 @@ import {
   createTestAttendanceProcessingJob,
   trackGeneratedPayroll,
   cleanupTrackedFixtures,
+  createTestShift,
+  assignTestShift,
+  createTestEmployeeCategory,
+  assignTestEmployeeCategory,
   type TrackedFixtures,
 } from "./fixtureTracker";
 
@@ -312,7 +316,49 @@ describe.skipIf(!isPayrollIntegrationOptIn)(
         status: "PENDING",
         lastError: null,
       });
+
+            // Overtime eligibility fixtures for the clean payroll employee.
+      const overtimeShiftId = await createTestShift(
+        pool,
+        tracked,
+        `${RUN_ID}_OVERTIME_SHIFT`,
+        "09:00:00",
+        "17:00:00",
+        8
+      );
+
+      await pool.query(
+        `UPDATE shifts SET overtime_allowed = TRUE WHERE id = $1`,
+        [overtimeShiftId]
+      );
+
+      await assignTestShift(
+        pool,
+        tracked,
+        empCleanId,
+        overtimeShiftId,
+        "2025-01-01"
+      );
+
+      const overtimeCategoryId = await createTestEmployeeCategory(
+        pool,
+        tracked,
+        `${RUN_ID}_OT_ELIGIBLE`,
+        `${RUN_ID} Overtime Eligible`,
+        true
+      );
+
+      await assignTestEmployeeCategory(
+        pool,
+        tracked,
+        empCleanId,
+        overtimeCategoryId,
+        "2025-01-01",
+        adminUser.id
+      );
     });
+
+
 
     afterAll(async () => {
       try {
@@ -358,10 +404,10 @@ describe.skipIf(!isPayrollIntegrationOptIn)(
         expect(Number(cleanRow.earned_hra)).toBe(500);
         expect(Number(cleanRow.earned_allowance)).toBe(250);
         expect(Number(cleanRow.system_overtime)).toBe(1000);
-        expect(Number(cleanRow.system_fine)).toBe(81.25);
+        expect(Number(cleanRow.system_fine)).toBe(0);
         expect(Number(cleanRow.total_earnings)).toBe(4250);
-        expect(Number(cleanRow.total_deductions)).toBe(81.25);
-        expect(Number(cleanRow.net_salary)).toBe(4168.75);
+        expect(Number(cleanRow.total_deductions)).toBe(0);
+        expect(Number(cleanRow.net_salary)).toBe(4250);
 
         // Verify MISSING_CHECKOUT employee generated with only 1 payable day (MISSING_CHECKOUT = 0)
         const missingRowRes = await pool.query(
@@ -371,11 +417,16 @@ describe.skipIf(!isPayrollIntegrationOptIn)(
         expect(missingRowRes.rows.length).toBe(1);
         expect(Number(missingRowRes.rows[0].payable_days)).toBe(1);
 
-        const adjRowRes = await pool.query(
-          `SELECT id FROM payroll WHERE employee_id = $1 AND payroll_month = $2 AND payroll_year = $3`,
+                const adjustPayrollRes = await pool.query(
+          `SELECT id FROM payroll
+           WHERE employee_id = $1
+             AND payroll_month = $2
+             AND payroll_year = $3`,
           [empAdjustId, HIST_MONTH, HIST_YEAR]
         );
-        empAdjustPayrollId = adjRowRes.rows[0].id;
+
+        expect(adjustPayrollRes.rows.length).toBe(1);
+        empAdjustPayrollId = adjustPayrollRes.rows[0].id;
       });
 
       it("A2. Skips duplicate payroll generation without overwriting existing records", async () => {
@@ -639,12 +690,13 @@ describe.skipIf(!isPayrollIntegrationOptIn)(
           .set("Authorization", `Bearer ${empCleanToken}`);
         expect(ownFinalRes.status).toBe(403);
 
-        // Admin downloading historical GENERATED and FINALIZED slips -> 200 PDF
-        const adminDraftHistRes = await request(app)
-          .get(`/api/salary-slip/download/${empAdjustPayrollId}`)
-          .set("Authorization", `Bearer ${adminToken}`);
-        expect(adminDraftHistRes.status).toBe(200);
-        expect(adminDraftHistRes.headers["content-type"]).toContain("application/pdf");
+       // Admin downloading historical GENERATED slip -> 400 until finalized
+const adminDraftHistRes = await request(app)
+  .get(`/api/salary-slip/download/${empAdjustPayrollId}`)
+  .set("Authorization", `Bearer ${adminToken}`);
+
+expect(adminDraftHistRes.status).toBe(400);
+expect(adminDraftHistRes.body.message).toContain("only be downloaded after payroll is finalized.");
 
         const adminFinalRes = await request(app)
           .get(`/api/salary-slip/download/${empCleanPayrollId}`)

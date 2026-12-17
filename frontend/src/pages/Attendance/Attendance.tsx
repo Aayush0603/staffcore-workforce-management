@@ -144,9 +144,6 @@ const Attendance = () => {
   const [editOvertime, setEditOvertime] =
     useState<number | string>(0);
 
-  const [editFineMinutes, setEditFineMinutes] =
-    useState<number | string>(0);
-
   const [editReason, setEditReason] =
     useState("");
 
@@ -1037,15 +1034,15 @@ const Attendance = () => {
                                   variant="body2"
                                   sx={{
                                     color:
-                                      "#b45309",
+                                      "#64748b",
                                     fontWeight:
-                                      700,
+                                      500,
                                   }}
                                 >
                                   {
                                     item.fine_minutes
                                   }{" "}
-                                  min
+                                  min (Legacy)
                                 </Typography>
                               ) : (
                                 <Typography
@@ -1055,7 +1052,7 @@ const Attendance = () => {
                                       "#777",
                                   }}
                                 >
-                                  0 min
+                                  –
                                 </Typography>
                               )}
                             </TableCell>
@@ -1257,13 +1254,6 @@ const Attendance = () => {
                                           setEditOvertime(
                                             Number(
                                               item.overtime_hours ||
-                                                0
-                                            )
-                                          );
-
-                                          setEditFineMinutes(
-                                            Number(
-                                              item.fine_minutes ||
                                                 0
                                             )
                                           );
@@ -1498,32 +1488,6 @@ const Attendance = () => {
 
           <TextField
             fullWidth
-            type="number"
-            label="Fine Minutes"
-            value={
-              editFineMinutes
-            }
-            slotProps={{
-              htmlInput: {
-                min: 0,
-                step: 1,
-              },
-            }}
-            onChange={(e) =>
-              setEditFineMinutes(
-                e.target.value ===
-                  ""
-                  ? ""
-                  : Number(
-                      e.target.value
-                    )
-              )
-            }
-            sx={{ mt: 2 }}
-          />
-
-          <TextField
-            fullWidth
             required
             multiline
             rows={3}
@@ -1597,11 +1561,6 @@ const Attendance = () => {
                     overtime_hours:
                       Number(
                         editOvertime ||
-                          0
-                      ),
-                    fine_minutes:
-                      Number(
-                        editFineMinutes ||
                           0
                       ),
                     override_reason:
@@ -2102,12 +2061,14 @@ const Attendance = () => {
                         </Typography>
                       </Box>
 
-                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
-                        <Typography variant="body2" color="text.secondary">Fine Minutes:</Typography>
-                        <Typography variant="body2" sx={{ fontWeight: 600, color: "#b45309" }}>
-                          {clearTarget.fine_minutes || 0} min
-                        </Typography>
-                      </Box>
+                      {(clearTarget.fine_minutes || 0) > 0 && (
+                        <Box sx={{ display: "flex", justifyContent: "space-between" }}>
+                          <Typography variant="body2" color="text.secondary">Fine Minutes (Legacy):</Typography>
+                          <Typography variant="body2" sx={{ fontWeight: 600, color: "#64748b" }}>
+                            {clearTarget.fine_minutes} min
+                          </Typography>
+                        </Box>
+                      )}
 
                       {clearTarget.override_reason && (
                         <Box sx={{ mt: 1, pt: 1, borderTop: "1px dashed #fde68a" }}>
@@ -2185,13 +2146,6 @@ const Attendance = () => {
                         </Typography>
                       </Box>
 
-                      <Box sx={{ display: "flex", justifyContent: "space-between" }}>
-                        <Typography variant="body2" color="text.secondary">Fine Minutes:</Typography>
-                        <Typography variant="body2" sx={{ fontWeight: 600, color: "#047857" }}>
-                          0 min (Reset)
-                        </Typography>
-                      </Box>
-
                       <Box sx={{ mt: 1, pt: 1, borderTop: "1px dashed #a7f3d0" }}>
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
                           Remarks Notice:
@@ -2207,7 +2161,7 @@ const Attendance = () => {
                 {/* Safety Warning */}
                 <Alert severity="info">
                   <Typography variant="body2">
-                    Clearing this override will restore the machine-calculated attendance and discard manual modifications. Fine minutes will be reset to 0, and override status will be cleared.
+                    Clearing this override will restore the machine-calculated attendance and discard manual modifications. Override status will be cleared.
                   </Typography>
                 </Alert>
 

@@ -79,6 +79,7 @@ export const EXPECTED_BASELINE_TRIGGERS: string[] = [];
 export interface VerifyDatabaseStructureOptions {
   hasMigration005?: boolean;
   hasMigration008?: boolean;
+  hasMigration009?: boolean;
 }
 
 export const MIGRATION_005_ADDITIVE_COLUMNS: DocumentedAdditiveColumn[] = [
@@ -164,6 +165,28 @@ export const MIGRATION_008_ADDITIVE_COLUMNS: DocumentedAdditiveColumn[] = [
     introducedBy: '008_payroll_payable_overtime_hours.sql',
     description: 'Eligible payable overtime hours separate from actual worked overtime_hours.',
   },
+];
+
+export const EXPECTED_MIGRATION_009_FUNCTIONS: readonly string[] = [
+  'fn_prevent_shift_assignment_overlap',
+];
+
+export const EXPECTED_MIGRATION_009_TRIGGERS: readonly { name: string; tableName: string }[] = [
+  { name: 'trg_prevent_shift_assignment_overlap', tableName: 'employee_shift_assignments' },
+];
+
+export const EXPECTED_MIGRATION_009_INDEXES: readonly string[] = [
+  'uq_shifts_shift_name_normalized',
+  'uq_emp_shift_assign_employee_effective_from',
+  'idx_emp_shift_assign_emp_dates',
+  'excl_emp_shift_assign_no_overlap',
+];
+
+export const EXPECTED_MIGRATION_009_CHECK_CONSTRAINTS: readonly string[] = [
+  'chk_shifts_shift_name_not_empty',
+  'chk_shifts_required_hours_positive',
+  'chk_shifts_grace_minutes_non_negative',
+  'chk_emp_shift_assign_valid_dates',
 ];
 
 /**
@@ -3320,15 +3343,28 @@ export async function verifyDatabaseStructure(
   }
 
   // 9. Check functions and triggers (authoritative baseline contains 0 stored functions, 0 triggers)
+  // Exclude objects owned by installed PostgreSQL extensions via pg_depend (deptype = 'e').
   const routinesRes = await client.query<{ routine_name: string }>(
     `SELECT p.proname AS routine_name
      FROM pg_proc p
      JOIN pg_namespace n ON n.oid = p.pronamespace
      WHERE n.nspname = 'public'
-       AND p.prokind IN ('f', 'p')`
+       AND p.prokind IN ('f', 'p')
+       AND NOT EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_depend d
+         JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+         WHERE d.classid = 'pg_catalog.pg_proc'::regclass
+           AND d.objid = p.oid
+           AND d.refclassid = 'pg_catalog.pg_extension'::regclass
+           AND d.deptype = 'e'
+       )`
   );
   for (const r of routinesRes.rows) {
     if (options.hasMigration005 && EXPECTED_MIGRATION_005_FUNCTIONS.includes(r.routine_name)) {
+      continue;
+    }
+    if (options.hasMigration009 && EXPECTED_MIGRATION_009_FUNCTIONS.includes(r.routine_name)) {
       continue;
     }
     discrepancies.push(`UNEXPECTED_FUNCTION: Found unmanaged stored routine 'public.${r.routine_name}'.`);
@@ -3342,7 +3378,16 @@ export async function verifyDatabaseStructure(
      JOIN pg_class c ON c.oid = t.tgrelid
      JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public'
-       AND NOT t.tgisinternal`
+       AND NOT t.tgisinternal
+       AND NOT EXISTS (
+         SELECT 1
+         FROM pg_catalog.pg_depend d
+         JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+         WHERE d.classid = 'pg_catalog.pg_trigger'::regclass
+           AND d.objid = t.oid
+           AND d.refclassid = 'pg_catalog.pg_extension'::regclass
+           AND d.deptype = 'e'
+       )`
   );
   for (const tr of triggersRes.rows) {
     const isAllowed005Trigger =
@@ -3350,7 +3395,12 @@ export async function verifyDatabaseStructure(
       EXPECTED_MIGRATION_005_TRIGGERS.some(
         (exp) => exp.name === tr.trigger_name && exp.tableName === tr.event_object_table
       );
-    if (isAllowed005Trigger) {
+    const isAllowed009Trigger =
+      options.hasMigration009 &&
+      EXPECTED_MIGRATION_009_TRIGGERS.some(
+        (exp) => exp.name === tr.trigger_name && exp.tableName === tr.event_object_table
+      );
+    if (isAllowed005Trigger || isAllowed009Trigger) {
       continue;
     }
     discrepancies.push(`UNEXPECTED_TRIGGER: Found unmanaged trigger 'public.${tr.trigger_name}' on table '${tr.event_object_table}'.`);

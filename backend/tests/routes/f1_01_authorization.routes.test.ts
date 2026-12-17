@@ -79,8 +79,10 @@ vi.mock("../../src/controllers/department.controller", () => ({
 
 vi.mock("../../src/controllers/dailyDuty.controller", () => ({
   assignDailyDuty: mockHandler("assignDailyDuty"),
+  bulkAssignDailyDuty: mockHandler("bulkAssignDailyDuty"),
   getDailyDuties: mockHandler("getDailyDuties"),
   updateDailyDuty: mockHandler("updateDailyDuty"),
+  deleteDailyDuty: mockHandler("deleteDailyDuty"),
 }));
 
 vi.mock("../../src/controllers/organization.controller", () => ({

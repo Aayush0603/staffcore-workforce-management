@@ -59,7 +59,7 @@ export const getMonthlyAttendance =
       status: string;
       remarks: string;
       overtime_hours: number;
-      fine_minutes: number;
+      fine_minutes?: number;
       override_reason?: string;
     }
   ) => {

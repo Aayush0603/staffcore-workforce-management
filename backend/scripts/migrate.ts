@@ -10,6 +10,10 @@ import {
   DOCUMENTED_ADDITIVE_CHECK_CONSTRAINTS,
   EXPECTED_MIGRATION_005_FUNCTIONS,
   EXPECTED_MIGRATION_005_TRIGGERS,
+  EXPECTED_MIGRATION_009_CHECK_CONSTRAINTS,
+  EXPECTED_MIGRATION_009_FUNCTIONS,
+  EXPECTED_MIGRATION_009_INDEXES,
+  EXPECTED_MIGRATION_009_TRIGGERS,
   MIGRATION_005_USERS_ROLE_CHECK_DEF,
   verifyDatabaseStructure,
 } from './migrationSchemaManifest';
@@ -1205,6 +1209,321 @@ export async function verifyMigration008Schema(
   return errors.length === errStart;
 }
 
+export async function verifyMigration009Schema(
+  client: Client,
+  hasMigration009: boolean,
+  errors: string[]
+): Promise<boolean> {
+  const errStart = errors.length;
+
+  const expectedConstraints: Record<string, { tableName: string; contype: string }> = {
+    chk_shifts_shift_name_not_empty: { tableName: 'shifts', contype: 'c' },
+    chk_shifts_required_hours_positive: { tableName: 'shifts', contype: 'c' },
+    chk_shifts_grace_minutes_non_negative: { tableName: 'shifts', contype: 'c' },
+    chk_emp_shift_assign_valid_dates: { tableName: 'employee_shift_assignments', contype: 'c' },
+    uq_emp_shift_assign_employee_effective_from: { tableName: 'employee_shift_assignments', contype: 'u' },
+  };
+  const allQueriedConstraintNames = [
+    ...EXPECTED_MIGRATION_009_CHECK_CONSTRAINTS,
+    'uq_emp_shift_assign_employee_effective_from',
+    'excl_emp_shift_assign_no_overlap',
+  ];
+
+  const notNullColsRes = await client.query<{ attname: string; attnotnull: boolean }>(
+    `SELECT a.attname, a.attnotnull
+     FROM pg_attribute a
+     JOIN pg_class c ON c.oid = a.attrelid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public'
+       AND c.relname = 'shifts'
+       AND a.attname IN ('required_hours', 'grace_minutes')
+       AND a.attnum > 0
+       AND NOT a.attisdropped`
+  );
+
+  const conRes = await client.query<{
+    table_name: string;
+    conname: string;
+    contype: string;
+    convalidated: boolean;
+    condef: string;
+  }>(
+    `SELECT rel.relname AS table_name, con.conname, con.contype, con.convalidated, pg_get_constraintdef(con.oid) AS condef
+     FROM pg_constraint con
+     JOIN pg_class rel ON rel.oid = con.conrelid
+     JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+     WHERE nsp.nspname = 'public'
+       AND rel.relname IN ('shifts', 'employee_shift_assignments')
+       AND con.conname = ANY($1::text[])`,
+    [allQueriedConstraintNames]
+  );
+
+  const idxRes = await client.query<{
+    table_name: string;
+    index_name: string;
+    access_method: string;
+    is_unique: boolean;
+    is_valid: boolean;
+    is_ready: boolean;
+    predicate: string | null;
+    key_columns: string[];
+    include_columns: string[];
+  }>(
+    `SELECT
+       t.relname AS table_name,
+       c.relname AS index_name,
+       am.amname AS access_method,
+       i.indisunique AS is_unique,
+       i.indisvalid AS is_valid,
+       i.indisready AS is_ready,
+       pg_get_expr(i.indpred, i.indrelid) AS predicate,
+       ARRAY(
+         SELECT pg_get_indexdef(i.indexrelid, k, true)
+         FROM generate_series(1, i.indnkeyatts) AS k
+         ORDER BY k
+       ) AS key_columns,
+       ARRAY(
+         SELECT pg_get_indexdef(i.indexrelid, k, true)
+         FROM generate_series(i.indnkeyatts + 1, COALESCE(array_length(i.indkey, 1), 0)) AS k
+         ORDER BY k
+       ) AS include_columns
+     FROM pg_index i
+     JOIN pg_class c ON c.oid = i.indexrelid
+     JOIN pg_class t ON t.oid = i.indrelid
+     JOIN pg_namespace n ON n.oid = t.relnamespace
+     JOIN pg_am am ON am.oid = c.relam
+     WHERE n.nspname = 'public'
+       AND t.relname IN ('shifts', 'employee_shift_assignments')
+       AND c.relname = ANY($1::text[])`,
+    [[...EXPECTED_MIGRATION_009_INDEXES]]
+  );
+
+  const fnRes = await client.query<{
+    proname: string;
+    return_type: string;
+    prosrc: string;
+  }>(
+    `SELECT p.proname, pg_get_function_result(p.oid) AS return_type, p.prosrc
+     FROM pg_proc p
+     JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'public'
+       AND p.proname = ANY($1::text[])`,
+    [[...EXPECTED_MIGRATION_009_FUNCTIONS]]
+  );
+
+  const trgRes = await client.query<{
+    trigger_name: string;
+    table_name: string;
+    tgenabled: string;
+    tgtype: number;
+    function_name: string;
+  }>(
+    `SELECT
+       t.tgname AS trigger_name,
+       c.relname AS table_name,
+       t.tgenabled,
+       t.tgtype,
+       p.proname AS function_name
+     FROM pg_trigger t
+     JOIN pg_class c ON c.oid = t.tgrelid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE n.nspname = 'public'
+       AND NOT t.tgisinternal
+       AND t.tgname = ANY($1::text[])`,
+    [EXPECTED_MIGRATION_009_TRIGGERS.map((t) => t.name)]
+  );
+
+  if (!hasMigration009) {
+    for (const c of conRes.rows) {
+      errors.push(`Constraint '${c.conname}' exists on 'public.${c.table_name}', but migration 009 is not recorded in pgmigrations.`);
+    }
+    for (const idx of idxRes.rows) {
+      errors.push(`Index '${idx.index_name}' exists on 'public.${idx.table_name}', but migration 009 is not recorded in pgmigrations.`);
+    }
+    for (const fn of fnRes.rows) {
+      errors.push(`Function '${fn.proname}' exists in 'public', but migration 009 is not recorded in pgmigrations.`);
+    }
+    for (const trg of trgRes.rows) {
+      errors.push(`Trigger '${trg.trigger_name}' exists on 'public.${trg.table_name}', but migration 009 is not recorded in pgmigrations.`);
+    }
+    return errors.length === errStart;
+  }
+
+  // 1. shifts.required_hours and shifts.grace_minutes NOT NULL
+  for (const colName of ['required_hours', 'grace_minutes'] as const) {
+    const colRow = notNullColsRes.rows.find((r) => r.attname === colName);
+    if (!colRow || !colRow.attnotnull) {
+      errors.push(`Migration 009 requires 'public.shifts.${colName}' to be NOT NULL.`);
+    }
+  }
+
+  const normalizeMigration009Expr = (expr: string): string => {
+    let normalized = normalizeConstraintDef(expr).replace(/pg_catalog\./g, '');
+    // Unwrap redundant parens around bare identifiers (e.g. ((shift_name)) -> (shift_name))
+    // without stripping function-call parens like trim(shift_name).
+    let prev: string;
+    do {
+      prev = normalized;
+      normalized = normalized.replace(/(^|[^a-z0-9_])\(\s*([a-z_][a-z0-9_]*)\s*\)/g, '$1$2');
+    } while (normalized !== prev);
+    return normalized;
+  };
+
+  const expectedCheckDefs: Record<string, readonly string[]> = {
+    chk_shifts_shift_name_not_empty: ["check (trim(shift_name) <> '')", "check (trim(shift_name) != '')"],
+    chk_shifts_required_hours_positive: ['check (required_hours > 0)'],
+    chk_shifts_grace_minutes_non_negative: ['check (grace_minutes >= 0)'],
+    chk_emp_shift_assign_valid_dates: [
+      'check ((effective_to is null) or (effective_to >= effective_from))',
+      'check (effective_to is null or effective_to >= effective_from)',
+    ],
+  };
+
+  // 2. Check constraints & unique constraint
+  for (const [conName, meta] of Object.entries(expectedConstraints)) {
+    const found = conRes.rows.find((r) => r.conname === conName && r.table_name === meta.tableName);
+    if (!found) {
+      errors.push(`Migration 009 missing constraint '${conName}' on 'public.${meta.tableName}'.`);
+      continue;
+    }
+    if (found.contype !== meta.contype) {
+      errors.push(`Migration 009 constraint '${conName}' on 'public.${meta.tableName}' expected contype '${meta.contype}', found '${found.contype}'.`);
+    }
+    if (!found.convalidated) {
+      errors.push(`Migration 009 constraint '${conName}' on 'public.${meta.tableName}' is not validated (convalidated=false).`);
+    }
+    const allowedDefs = expectedCheckDefs[conName];
+    if (allowedDefs) {
+      const normDef = normalizeMigration009Expr(found.condef);
+      if (!allowedDefs.includes(normDef)) {
+        errors.push(`Migration 009 constraint '${conName}' on 'public.${meta.tableName}' definition mismatch: found '${found.condef}'.`);
+      }
+    }
+  }
+
+  // 3. Always-present indexes
+  const expectedBtreeIndexes: {
+    name: string;
+    tableName: string;
+    isUnique: boolean;
+    keyColumns: string[];
+  }[] = [
+    {
+      name: 'uq_shifts_shift_name_normalized',
+      tableName: 'shifts',
+      isUnique: true,
+      keyColumns: ['lower(trim(shift_name))'],
+    },
+    {
+      name: 'uq_emp_shift_assign_employee_effective_from',
+      tableName: 'employee_shift_assignments',
+      isUnique: true,
+      keyColumns: ['employee_id', 'effective_from'],
+    },
+    {
+      name: 'idx_emp_shift_assign_emp_dates',
+      tableName: 'employee_shift_assignments',
+      isUnique: false,
+      keyColumns: ['employee_id', 'effective_from', 'effective_to'],
+    },
+  ];
+
+  for (const expIdx of expectedBtreeIndexes) {
+    const found = idxRes.rows.find((r) => r.index_name === expIdx.name && r.table_name === expIdx.tableName);
+    if (!found) {
+      errors.push(`Migration 009 missing index '${expIdx.name}' on 'public.${expIdx.tableName}'.`);
+      continue;
+    }
+    if (!found.is_valid || !found.is_ready) {
+      errors.push(`Migration 009 index '${expIdx.name}' on 'public.${expIdx.tableName}' is not valid/ready (valid=${found.is_valid}, ready=${found.is_ready}).`);
+    }
+    if (found.access_method !== 'btree' || found.is_unique !== expIdx.isUnique) {
+      errors.push(`Migration 009 index '${expIdx.name}' on 'public.${expIdx.tableName}' expected btree (unique=${expIdx.isUnique}), found ${found.access_method} (unique=${found.is_unique}).`);
+    }
+    if (found.predicate !== null) {
+      errors.push(`Migration 009 index '${expIdx.name}' on 'public.${expIdx.tableName}' must not have a partial predicate, found '${found.predicate}'.`);
+    }
+    if (found.include_columns.length > 0) {
+      errors.push(`Migration 009 index '${expIdx.name}' on 'public.${expIdx.tableName}' has unexpected INCLUDE columns: [${found.include_columns.join(', ')}].`);
+    }
+    const normKeys = found.key_columns.map(normalizeMigration009Expr);
+    if (normKeys.join(',') !== expIdx.keyColumns.join(',')) {
+      errors.push(`Migration 009 index '${expIdx.name}' on 'public.${expIdx.tableName}' key columns mismatch: expected [${expIdx.keyColumns.join(', ')}], found [${found.key_columns.join(', ')}].`);
+    }
+  }
+
+  // 4. Overlap-prevention branch: GiST exclusion constraint OR trigger-based fallback
+  const exclCon = conRes.rows.find(
+    (r) => r.conname === 'excl_emp_shift_assign_no_overlap' && r.table_name === 'employee_shift_assignments'
+  );
+  const exclIdx = idxRes.rows.find(
+    (r) => r.index_name === 'excl_emp_shift_assign_no_overlap' && r.table_name === 'employee_shift_assignments'
+  );
+  const overlapFn = fnRes.rows.find((r) => r.proname === 'fn_prevent_shift_assignment_overlap');
+  const overlapTrg = trgRes.rows.find(
+    (r) => r.trigger_name === 'trg_prevent_shift_assignment_overlap' && r.table_name === 'employee_shift_assignments'
+  );
+
+  if (exclCon) {
+    if (exclCon.contype !== 'x') {
+      errors.push(`Migration 009 'excl_emp_shift_assign_no_overlap' expected exclusion constraint ('x'), found '${exclCon.contype}'.`);
+    }
+    if (!exclCon.convalidated) {
+      errors.push("Migration 009 exclusion constraint 'excl_emp_shift_assign_no_overlap' is not validated (convalidated=false).");
+    }
+    const normExclDef = normalizeMigration009Expr(exclCon.condef);
+    const hasGistMethod = normExclDef.startsWith('exclude using gist (');
+    const hasEmployeeEq = /\bemployee_id\b(?:\s+[a-z0-9_.]*gist_int4_ops)?\s+with\s+=/.test(normExclDef);
+    const hasDateRangeOverlap = normExclDef.includes("daterange(effective_from, coalesce(effective_to, 'infinity'::date), '[]') with &&");
+    if (!hasGistMethod || !hasEmployeeEq || !hasDateRangeOverlap) {
+      errors.push(`Migration 009 'excl_emp_shift_assign_no_overlap' definition mismatch: found '${exclCon.condef}'.`);
+    }
+    if (!exclIdx) {
+      errors.push("Migration 009 missing backing GiST index 'excl_emp_shift_assign_no_overlap' on 'public.employee_shift_assignments'.");
+    } else {
+      if (!exclIdx.is_valid || !exclIdx.is_ready) {
+        errors.push(`Migration 009 index 'excl_emp_shift_assign_no_overlap' is not valid/ready (valid=${exclIdx.is_valid}, ready=${exclIdx.is_ready}).`);
+      }
+      if (exclIdx.access_method !== 'gist') {
+        errors.push(`Migration 009 index 'excl_emp_shift_assign_no_overlap' expected access_method 'gist', found '${exclIdx.access_method}'.`);
+      }
+    }
+  } else if (overlapFn || overlapTrg) {
+    if (!overlapFn) {
+      errors.push("Migration 009 trigger fallback missing function 'public.fn_prevent_shift_assignment_overlap'.");
+    } else {
+      if (overlapFn.return_type !== 'trigger') {
+        errors.push(`Migration 009 function 'fn_prevent_shift_assignment_overlap' expected return type 'trigger', found '${overlapFn.return_type}'.`);
+      }
+      if (!overlapFn.prosrc.includes('employee_shift_assignments') || !overlapFn.prosrc.includes('23P01')) {
+        errors.push("Migration 009 function 'fn_prevent_shift_assignment_overlap' body is missing expected overlap check or SQLSTATE '23P01'.");
+      }
+    }
+
+    if (!overlapTrg) {
+      errors.push("Migration 009 trigger fallback missing trigger 'trg_prevent_shift_assignment_overlap' on 'public.employee_shift_assignments'.");
+    } else {
+      if (overlapTrg.tgenabled === 'D') {
+        errors.push("Migration 009 trigger 'trg_prevent_shift_assignment_overlap' is disabled.");
+      }
+      if (overlapTrg.function_name !== 'fn_prevent_shift_assignment_overlap') {
+        errors.push(`Migration 009 trigger 'trg_prevent_shift_assignment_overlap' calls '${overlapTrg.function_name}' instead of 'fn_prevent_shift_assignment_overlap'.`);
+      }
+      // tgtype bitmask: 1=ROW, 2=BEFORE, 4=INSERT, 16=UPDATE -> 23
+      if (typeof overlapTrg.tgtype !== 'number' || (overlapTrg.tgtype & 23) !== 23) {
+        errors.push(`Migration 009 trigger 'trg_prevent_shift_assignment_overlap' must be BEFORE INSERT OR UPDATE FOR EACH ROW (tgtype=${overlapTrg.tgtype}).`);
+      }
+    }
+  } else {
+    errors.push(
+      "Migration 009 missing overlap-prevention mechanism on 'public.employee_shift_assignments': neither 'excl_emp_shift_assign_no_overlap' nor trigger fallback 'trg_prevent_shift_assignment_overlap' is installed."
+    );
+  }
+
+  return errors.length === errStart;
+}
+
 export function computeColumnCountSummary(input: {
   totalAppColumns: number;
   hasTokenVersion: boolean;
@@ -1590,6 +1909,7 @@ async function run(): Promise<void> {
       const hasMigration005 = historyRes.rows.some((r) => r.name.includes('005_workforce_scheduling_and_foundations'));
       const hasMigration006 = historyRes.rows.some((r) => r.name.includes('006_individual_payroll_finalization'));
       const hasMigration008 = historyRes.rows.some((r) => r.name.includes('008_payroll_payable_overtime_hours'));
+      const hasMigration009 = historyRes.rows.some((r) => r.name.includes('009_daily_duty_and_shift_hardening'));
 
       if (hasMigration004 && !hasMigration003) {
         errors.push("Migration history records '004_attendance_processing_jobs', but '003_attendance_manual_override_protection' is missing.");
@@ -1625,12 +1945,22 @@ async function run(): Promise<void> {
       }
 
       // 2. Check for unexpected non-baseline tables in schema 'public' (pg_catalog avoids privilege filtering)
+      // Exclude extension-owned tables via pg_depend (deptype = 'e').
       const allTablesRes = await client.query<{ table_name: string }>(
         `SELECT c.relname AS table_name
-         FROM pg_class c
-         JOIN pg_namespace n ON n.oid = c.relnamespace
+         FROM pg_catalog.pg_class c
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'public'
            AND c.relkind IN ('r', 'p')
+           AND NOT EXISTS (
+             SELECT 1
+             FROM pg_catalog.pg_depend d
+             JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+             WHERE d.classid = 'pg_catalog.pg_class'::regclass
+               AND d.objid = c.oid
+               AND d.refclassid = 'pg_catalog.pg_extension'::regclass
+               AND d.deptype = 'e'
+           )
          ORDER BY c.relname ASC;`
       );
       const allTableNames = allTablesRes.rows.map((r) => r.table_name);
@@ -1658,9 +1988,9 @@ async function run(): Promise<void> {
         errors.push(`Found unexpected table(s) in schema 'public': ${unexpectedTables.join(', ')}.`);
       }
 
-      // 3. Execute Baseline Structural Verification Engine (migration-aware for 005 & 008)
+      // 3. Execute Baseline Structural Verification Engine (migration-aware for 005, 008 & 009)
       console.log('[MIGRATE] 2. Verifying database structure against baseline manifest...');
-      const structResult = await verifyDatabaseStructure(client, { hasMigration005, hasMigration008 });
+      const structResult = await verifyDatabaseStructure(client, { hasMigration005, hasMigration008, hasMigration009 });
       if (!structResult.success) {
         structResult.discrepancies.forEach((d) => errors.push(d));
       }
@@ -2559,6 +2889,9 @@ async function run(): Promise<void> {
       console.log('[MIGRATE] 3f. Independently verifying Migration 008 payroll payable_overtime_hours column...');
       const migration008Valid = await verifyMigration008Schema(client, hasMigration008, errors);
 
+      console.log('[MIGRATE] 3g. Independently verifying Migration 009 daily duty & shift hardening...');
+      const migration009Valid = await verifyMigration009Schema(client, hasMigration009, errors);
+
       // 5. Independently Count Columns Across 25 Baseline Tables
       console.log('[MIGRATE] 4. Counting actual columns across baseline tables...');
       const m005AddedColsRes = await client.query<{ count: string }>(
@@ -2646,6 +2979,9 @@ async function run(): Promise<void> {
       }
       if (hasMigration008) {
         console.log(`migration 008       : ${migration008Valid ? 'PASSED (public.payroll.payable_overtime_hours numeric(10,2) NULL)' : 'FAILED'}`);
+      }
+      if (hasMigration009) {
+        console.log(`migration 009       : ${migration009Valid ? 'PASSED (shifts NOT NULL/checks/indexes + shift-assignment overlap guard)' : 'FAILED'}`);
       }
       console.log(`Total Table Columns : ${totalAppColumns} / ${expectedTotalColumns}`);
       console.log(`Constraints Checked : ${structResult.constraintsVerified} (PKs, FKs, Unique, Check)`);

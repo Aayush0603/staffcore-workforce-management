@@ -3,6 +3,8 @@ import { Router } from "express";
 
 import {
   assignDailyDuty,
+  bulkAssignDailyDuty,
+  deleteDailyDuty,
   getDailyDuties,
   updateDailyDuty,
 } from "../controllers/dailyDuty.controller";
@@ -28,12 +30,28 @@ router.post(
   assignDailyDuty
 );
 
+// Assign daily duties for multiple employees on one date — ADMIN only
+router.post(
+  "/bulk",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  bulkAssignDailyDuty
+);
+
 // Change the duty for one specific employee/date — ADMIN only
 router.put(
   "/:employeeId/:dutyDate",
   authenticateToken,
   authorizeRoles("ADMIN"),
   updateDailyDuty
+);
+
+// Delete the duty for one specific employee/date — ADMIN only
+router.delete(
+  "/:employeeId/:dutyDate",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  deleteDailyDuty
 );
 
 export default router;

@@ -16,6 +16,17 @@ import {
 import {
   getTimestampMs,
 } from "../services/attendanceMachine/attendanceSync.service";
+import {
+  lockAndCheckFinalizedPayroll,
+  parseBusinessDatePeriod,
+} from "../services/payrollLock.service";
+
+const normalizeDateString = (value: unknown): string => {
+  if (value instanceof Date) {
+    return value.toISOString().slice(0, 10);
+  }
+  return String(value ?? "").slice(0, 10);
+};
 
 const parsePositiveInteger = (value: unknown): number | null => {
   if (typeof value === "number") {
@@ -114,6 +125,28 @@ export const checkIn = async (
       res.status(400).json({
         success: false,
         message: "Already checked in today",
+      });
+      return;
+    }
+
+    const period = parseBusinessDatePeriod(normalizeDateString(attendanceDate));
+    const finalizedCheck = await pool.query(
+      `
+      SELECT id, payroll_month, payroll_year
+      FROM payroll
+      WHERE employee_id = $1
+        AND payroll_year = $2
+        AND payroll_month = $3
+        AND status = 'FINALIZED'
+      LIMIT 1
+      `,
+      [employee_id, period.year, period.month]
+    );
+
+    if (finalizedCheck.rows.length > 0) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot check in: finalized payroll already exists for ${period.month}/${period.year}.`,
       });
       return;
     }
@@ -236,6 +269,28 @@ export const checkOut = async (
       res.status(400).json({
         success: false,
         message: "Already checked out",
+      });
+      return;
+    }
+
+    const checkoutPeriod = parseBusinessDatePeriod(normalizeDateString(attendanceDate));
+    const checkoutFinalizedCheck = await pool.query(
+      `
+      SELECT id, payroll_month, payroll_year
+      FROM payroll
+      WHERE employee_id = $1
+        AND payroll_year = $2
+        AND payroll_month = $3
+        AND status = 'FINALIZED'
+      LIMIT 1
+      `,
+      [employee_id, checkoutPeriod.year, checkoutPeriod.month]
+    );
+
+    if (checkoutFinalizedCheck.rows.length > 0) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot check out: finalized payroll already exists for ${checkoutPeriod.month}/${checkoutPeriod.year}.`,
       });
       return;
     }
@@ -793,7 +848,6 @@ else if (
       status,
       remarks,
       overtime_hours,
-      fine_minutes,
       override_reason,
     } = req.body;
 
@@ -834,24 +888,6 @@ else if (
         success: false,
         message:
           "Overtime hours must be a non-negative number",
-      });
-      return;
-    }
-
-    /*
-     * Validate fine minutes.
-     */
-    const fineMinutes =
-      Number(fine_minutes);
-
-    if (
-      !Number.isInteger(fineMinutes) ||
-      fineMinutes < 0
-    ) {
-      res.status(400).json({
-        success: false,
-        message:
-          "Fine minutes must be a non-negative integer",
       });
       return;
     }
@@ -927,10 +963,23 @@ else if (
       }
 
       const previousRecord = selectResult.rows[0];
+      const overrideDate = normalizeDateString(previousRecord.attendance_date);
+      const finalizedConflict = await lockAndCheckFinalizedPayroll(client, [
+        { employeeId: Number(previousRecord.employee_id), startDate: overrideDate },
+      ]);
+
+      if (finalizedConflict) {
+        await client.query("ROLLBACK");
+        res.status(409).json({
+          success: false,
+          message: `Cannot modify attendance for ${overrideDate}: finalized payroll already exists for ${finalizedConflict.payroll_month}/${finalizedConflict.payroll_year}.`,
+        });
+        return;
+      }
 
       /*
        * Apply manual correction and update override metadata.
-       * Preserves existing machine_* shadow columns and conflict flags.
+       * Preserves existing fine_minutes, machine_* shadow columns, and conflict flags.
        */
       const updateResult = await client.query(
         `
@@ -939,20 +988,18 @@ else if (
           status = $1,
           remarks = $2,
           overtime_hours = $3,
-          fine_minutes = $4,
           is_manual_override = TRUE,
-          override_user_id = $5,
+          override_user_id = $4,
           override_at = NOW(),
-          override_reason = $6,
+          override_reason = $5,
           updated_at = NOW()
-        WHERE id = $7
+        WHERE id = $6
         RETURNING *
         `,
         [
           status,
           remarks ?? null,
           overtimeHours,
-          fineMinutes,
           adminUserId,
           trimmedReason,
           attendanceId,
@@ -1120,6 +1167,19 @@ else if (
       }
 
       const existingRow = selectResult.rows[0];
+      const clearDate = normalizeDateString(existingRow.attendance_date);
+      const finalizedConflict = await lockAndCheckFinalizedPayroll(client, [
+        { employeeId: Number(existingRow.employee_id), startDate: clearDate },
+      ]);
+
+      if (finalizedConflict) {
+        await client.query("ROLLBACK");
+        res.status(409).json({
+          success: false,
+          message: `Cannot clear override for ${clearDate}: finalized payroll already exists for ${finalizedConflict.payroll_month}/${finalizedConflict.payroll_year}.`,
+        });
+        return;
+      }
 
       if (!existingRow.is_manual_override) {
         await client.query("ROLLBACK");
@@ -1406,7 +1466,6 @@ else if (
           overtime_hours = machine_overtime_hours,
           check_in = machine_check_in,
           check_out = machine_check_out,
-          fine_minutes = 0,
           remarks = CASE
             WHEN remarks IS NOT NULL AND length(remarks) > 0
               THEN remarks || ' [Manual override cleared on ' || TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') || ']'
@@ -1662,9 +1721,31 @@ export const bulkMarkAttendance = async (
     await client.query("BEGIN");
     transactionStarted = true;
 
+    const sortedRecords = [...validatedRecords].sort(
+      (a, b) => a.employee_id - b.employee_id
+    );
+
+    const finalizedConflict = await lockAndCheckFinalizedPayroll(
+      client,
+      sortedRecords.map((r) => ({
+        employeeId: r.employee_id,
+        startDate: normalizedDate,
+      }))
+    );
+
+    if (finalizedConflict) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(409).json({
+        success: false,
+        message: `Cannot bulk mark attendance for ${normalizedDate}: finalized payroll already exists for employee ${finalizedConflict.employeeId} (${finalizedConflict.payroll_month}/${finalizedConflict.payroll_year}).`,
+      });
+      return;
+    }
+
     let insertedCount = 0;
 
-    for (const record of validatedRecords) {
+    for (const record of sortedRecords) {
       const insertResult = await client.query(
         `
         INSERT INTO attendance
@@ -1771,16 +1852,17 @@ export const deleteAttendance = async (
     await client.query("BEGIN");
     transactionStarted = true;
 
-    const result = await client.query(
+    const targetRes = await client.query(
       `
-      DELETE FROM attendance
+      SELECT id, employee_id, attendance_date::text AS attendance_date
+      FROM attendance
       WHERE id = $1
-      RETURNING id, employee_id, attendance_date
+      FOR UPDATE
       `,
       [attendanceId]
     );
 
-    if (result.rows.length === 0) {
+    if (targetRes.rows.length === 0) {
       await client.query("ROLLBACK");
       transactionStarted = false;
       res.status(404).json({
@@ -1789,6 +1871,31 @@ export const deleteAttendance = async (
       });
       return;
     }
+
+    const targetRow = targetRes.rows[0];
+    const deleteDate = normalizeDateString(targetRow.attendance_date);
+    const finalizedConflict = await lockAndCheckFinalizedPayroll(client, [
+      { employeeId: Number(targetRow.employee_id), startDate: deleteDate },
+    ]);
+
+    if (finalizedConflict) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      res.status(409).json({
+        success: false,
+        message: `Cannot delete attendance for ${deleteDate}: finalized payroll already exists for ${finalizedConflict.payroll_month}/${finalizedConflict.payroll_year}.`,
+      });
+      return;
+    }
+
+    const result = await client.query(
+      `
+      DELETE FROM attendance
+      WHERE id = $1
+      RETURNING id, employee_id, attendance_date
+      `,
+      [attendanceId]
+    );
 
     const deletedRow = result.rows[0];
     await insertAuditLogInTransaction(client, {

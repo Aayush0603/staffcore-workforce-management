@@ -3,6 +3,7 @@ import { Router } from "express";
 import {
   syncSqlServerAttendanceController,
   agentSyncController,
+  requeueQuarantinedController,
 } from "../controllers/attendanceMachine.controller";
 
 import {
@@ -41,6 +42,18 @@ router.post(
   authenticateToken,
   authorizeRoles("ADMIN"),
   syncSqlServerAttendanceController
+);
+
+/**
+ * Explicitly requeue eligible QUARANTINED attendance processing jobs.
+ *
+ * Admin only.
+ */
+router.post(
+  "/requeue-quarantined",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  requeueQuarantinedController
 );
 
 export default router;
