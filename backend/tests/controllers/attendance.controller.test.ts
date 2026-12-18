@@ -2107,4 +2107,232 @@ describe("Task 3.4.2: Attendance Authorization & Ownership Security", () => {
       );
     });
   });
+
+  describe("Batch 2B-2: HR Manual Checkout Completion via updateAttendance", () => {
+    const adminUser = { id: 1, role: "ADMIN" };
+    beforeEach(() => {
+      mockClientQuery.mockReset();
+    });
+
+    const missingCheckoutRow = {
+      id: 77,
+      employee_id: 10,
+      attendance_date: "2026-11-22",
+      check_in: "2026-11-22 08:00:00",
+      check_out: null,
+      total_hours: "0.00",
+      status: "MISSING_CHECKOUT",
+      remarks: null,
+      overtime_hours: "0.00",
+      fine_minutes: 0,
+      is_manual_override: false,
+      override_user_id: null,
+      override_at: null,
+      override_reason: null,
+      machine_status: "MISSING_CHECKOUT",
+      machine_total_hours: "0.00",
+      machine_overtime_hours: "0.00",
+      machine_check_in: "2026-11-22 08:00:00",
+      machine_check_out: null,
+      has_machine_conflict: false,
+      conflict_details: null,
+    };
+
+    it("completes missing checkout for ADMIN, recalculates total_hours/status/overtime, marks manual override, and writes audit log", async () => {
+      const { req, res } = createMockReqRes(
+        {
+          check_out: "2026-11-22T17:30",
+          override_reason: "Employee forgot evening punch",
+        },
+        adminUser,
+        {},
+        { id: "77" }
+      );
+
+      mockResolveEmployeeShiftWithClient.mockResolvedValueOnce({
+        status: "SHIFT_FOUND",
+        shift: {
+          employeeId: 10,
+          shiftId: 1,
+          shiftName: "Day",
+          startTime: "08:00:00",
+          endTime: "16:00:00",
+          requiredHours: 8,
+          overtimeAllowed: true,
+        },
+        message: "Shift resolved",
+      });
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [missingCheckoutRow], rowCount: 1 }) // SELECT attendance FOR UPDATE
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              ...missingCheckoutRow,
+              check_out: "2026-11-22 17:30:00",
+              total_hours: "9.50",
+              overtime_hours: "1.50",
+              status: "PRESENT",
+              is_manual_override: true,
+              override_reason: "Employee forgot evening punch",
+            },
+          ],
+          rowCount: 1,
+        }) // UPDATE attendance
+        .mockResolvedValueOnce({ rowCount: 1 }) // INSERT audit_logs
+        .mockResolvedValueOnce({}); // COMMIT
+
+      await updateAttendance(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      const updateCall = mockClientQuery.mock.calls.find((c) =>
+        String(c[0]).includes("UPDATE attendance")
+      );
+      expect(updateCall).toBeDefined();
+      expect(updateCall![1]).toEqual([
+        "2026-11-22 17:30:00",
+        9.5,
+        "PRESENT",
+        null,
+        1.5,
+        1,
+        "Employee forgot evening punch",
+        77,
+      ]);
+
+      const auditCall = mockClientQuery.mock.calls.find((c) =>
+        String(c[0]).includes("INSERT INTO audit_logs")
+      );
+      expect(auditCall).toBeDefined();
+      const details = JSON.parse(auditCall![1][4]);
+      expect(details.previous.status).toBe("MISSING_CHECKOUT");
+      expect(details.previous.check_out).toBeNull();
+      expect(details.updated.status).toBe("PRESENT");
+      expect(details.updated.check_out).toBe("2026-11-22 17:30:00");
+    });
+
+    it("rejects checkout earlier than check-in with HTTP 400", async () => {
+      const { req, res } = createMockReqRes(
+        {
+          check_out: "2026-11-22T07:30",
+          override_reason: "Invalid earlier time",
+        },
+        adminUser,
+        {},
+        { id: "77" }
+      );
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [missingCheckoutRow], rowCount: 1 }) // SELECT FOR UPDATE
+        .mockResolvedValueOnce({}); // ROLLBACK
+
+      await updateAttendance(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: false,
+          message: "Check-out time must be later than check-in time",
+        })
+      );
+      expect(mockClientQuery).toHaveBeenCalledWith("ROLLBACK");
+    });
+
+    it("rejects invalid calendar date/time or date outside IST attendance window with HTTP 400", async () => {
+      const { req, res } = createMockReqRes(
+        {
+          check_out: "2026-11-25T17:00",
+          override_reason: "Wrong date",
+        },
+        adminUser,
+        {},
+        { id: "77" }
+      );
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [missingCheckoutRow], rowCount: 1 }) // SELECT FOR UPDATE
+        .mockResolvedValueOnce({}); // ROLLBACK
+
+      await updateAttendance(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(mockClientQuery).toHaveBeenCalledWith("ROLLBACK");
+    });
+
+    it("rejects impossible worked duration exceeding 24 hours with HTTP 400", async () => {
+      const { req, res } = createMockReqRes(
+        {
+          check_out: "2026-11-23T12:00",
+          override_reason: "28 hours shift",
+        },
+        adminUser,
+        {},
+        { id: "77" }
+      );
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [missingCheckoutRow], rowCount: 1 }) // SELECT FOR UPDATE
+        .mockResolvedValueOnce({}); // ROLLBACK
+
+      await updateAttendance(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: false,
+          message: "Worked duration cannot exceed 24 hours",
+        })
+      );
+    });
+
+    it("rejects non-ADMIN user with HTTP 403", async () => {
+      const { req, res } = createMockReqRes(
+        {
+          check_out: "2026-11-22T17:00",
+          override_reason: "Unauthorized attempt",
+        },
+        { id: 9, role: "EMPLOYEE" },
+        {},
+        { id: "77" }
+      );
+
+      await updateAttendance(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(mockClientQuery).not.toHaveBeenCalled();
+    });
+
+    it("rejects checkout completion when payroll is FINALIZED with HTTP 409", async () => {
+      const payrollLock = await import("../../src/services/payrollLock.service");
+      vi.mocked(payrollLock.lockAndCheckFinalizedPayroll).mockResolvedValueOnce({
+        id: 500,
+        payroll_month: 11,
+        payroll_year: 2026,
+      });
+
+      const { req, res } = createMockReqRes(
+        {
+          check_out: "2026-11-22T17:00",
+          override_reason: "Late fix after payroll lock",
+        },
+        adminUser,
+        {},
+        { id: "77" }
+      );
+
+      mockClientQuery
+        .mockResolvedValueOnce({}) // BEGIN
+        .mockResolvedValueOnce({ rows: [missingCheckoutRow], rowCount: 1 }) // SELECT FOR UPDATE
+        .mockResolvedValueOnce({}); // ROLLBACK
+
+      await updateAttendance(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(mockClientQuery).toHaveBeenCalledWith("ROLLBACK");
+    });
+  });
 });

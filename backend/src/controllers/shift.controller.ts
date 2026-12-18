@@ -273,12 +273,12 @@ export const assignShift = async (
     transactionStarted = true;
 
     /*
-     * Make sure employee exists and lock employee row against concurrent shift changes.
+     * Make sure employee exists and is ACTIVE, and lock employee row against concurrent shift changes.
      */
     const employeeResult =
       await client.query(
         `
-        SELECT id
+        SELECT id, status
         FROM employees
         WHERE id = $1
         FOR UPDATE
@@ -294,6 +294,17 @@ export const assignShift = async (
       res.status(404).json({
         success: false,
         message: "Employee not found",
+      });
+
+      return;
+    }
+
+    if (employeeResult.rows[0].status !== "ACTIVE") {
+      await client.query("ROLLBACK");
+
+      res.status(409).json({
+        success: false,
+        message: "Cannot assign shift to an inactive employee",
       });
 
       return;

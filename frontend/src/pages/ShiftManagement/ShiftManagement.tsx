@@ -9,18 +9,23 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   InputAdornment,
   MenuItem,
   Snackbar,
+  Switch,
+  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
+  Tabs,
   TextField,
   Typography,
 } from "@mui/material";
+import AddIcon from "@mui/icons-material/Add";
 import EventAvailableIcon from "@mui/icons-material/EventAvailable";
 import HistoryIcon from "@mui/icons-material/History";
 import NightsStayIcon from "@mui/icons-material/NightsStay";
@@ -36,15 +41,18 @@ import { StatusChip } from "../../components/common/StatusChip";
 import { getEmployees } from "../../services/employeeService";
 import {
   assignShift,
+  createShift,
   getShiftHistory,
   getShifts,
 } from "../../services/shiftService";
+import DailyDutyTab from "./DailyDutyTab";
 
 interface EmployeeRecord {
   id: number;
   employee_code?: string | null;
   full_name?: string | null;
   department_name?: string | null;
+  status?: string | null;
   shift_id?: number | null;
   shift_name?: string | null;
 }
@@ -178,6 +186,18 @@ const ShiftManagement = () => {
   const [shiftHistory, setShiftHistory] = useState<ShiftHistoryRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+
+  const [activeTab, setActiveTab] = useState<"assignments" | "daily_duty">("assignments");
+
+  const [createShiftOpen, setCreateShiftOpen] = useState(false);
+  const [newShiftName, setNewShiftName] = useState("");
+  const [newStartTime, setNewStartTime] = useState("08:00");
+  const [newEndTime, setNewEndTime] = useState("16:00");
+  const [newRequiredHours, setNewRequiredHours] = useState("8");
+  const [newGraceMinutes, setNewGraceMinutes] = useState("0");
+  const [newOvertimeAllowed, setNewOvertimeAllowed] = useState(true);
+  const [createShiftError, setCreateShiftError] = useState("");
+  const [createShiftSubmitting, setCreateShiftSubmitting] = useState(false);
 
   const [snackbarMessage, setSnackbarMessage] = useState("");
 
@@ -410,7 +430,48 @@ const ShiftManagement = () => {
       <PageHeader
         title="Shift Management"
         subtitle="Assign employee work shifts, review shift timings, and track assignment history."
+        actions={
+          activeTab === "assignments" ? (
+            <Button
+              variant="contained"
+              startIcon={<AddIcon />}
+              onClick={() => {
+                setNewShiftName("");
+                setNewStartTime("08:00");
+                setNewEndTime("16:00");
+                setNewRequiredHours("8");
+                setNewGraceMinutes("0");
+                setNewOvertimeAllowed(true);
+                setCreateShiftError("");
+                setCreateShiftOpen(true);
+              }}
+              sx={{
+                backgroundColor: "#087F75",
+                "&:hover": { backgroundColor: "#06665E" },
+              }}
+            >
+              Create Shift
+            </Button>
+          ) : undefined
+        }
       />
+
+      <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 3 }}>
+        <Tabs
+          value={activeTab}
+          onChange={(_, val) => setActiveTab(val)}
+          textColor="primary"
+          indicatorColor="primary"
+        >
+          <Tab value="assignments" label="Shift Assignments" sx={{ fontWeight: 600 }} />
+          <Tab value="daily_duty" label="Daily Duty" sx={{ fontWeight: 600 }} />
+        </Tabs>
+      </Box>
+
+      {activeTab === "daily_duty" ? (
+        <DailyDutyTab employees={employees} shifts={shifts} />
+      ) : (
+        <>
 
       {/* Summary Cards */}
       <Box
@@ -661,6 +722,8 @@ const ShiftManagement = () => {
                                   {formatShiftTime(shiftDetails.start_time)} –{" "}
                                   {formatShiftTime(shiftDetails.end_time)}
                                   {hoursLabel ? ` • ${hoursLabel}` : ""}
+                                  {` • Grace: ${shiftDetails.grace_minutes ?? 0}m`}
+                                  {` • OT: ${shiftDetails.overtime_allowed !== false ? "Yes" : "No"}`}
                                 </Typography>
                               )}
                             </Box>
@@ -692,6 +755,10 @@ const ShiftManagement = () => {
                             <Button
                               variant="contained"
                               size="small"
+                              disabled={Boolean(
+                                employee.status &&
+                                  employee.status.toUpperCase() !== "ACTIVE"
+                              )}
                               onClick={() => handleOpenDialog(employee)}
                               sx={{
                                 whiteSpace: "nowrap",
@@ -989,6 +1056,135 @@ const ShiftManagement = () => {
 
         <DialogActions sx={{ px: 3, py: 2 }}>
           <Button onClick={handleCloseHistory}>Close</Button>
+        </DialogActions>
+      </Dialog>
+        </>
+      )}
+
+      {/* Create Shift Dialog */}
+      <Dialog
+        open={createShiftOpen}
+        onClose={() => !createShiftSubmitting && setCreateShiftOpen(false)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle sx={{ fontWeight: 700, color: "#123B50" }}>
+          Create New Shift
+        </DialogTitle>
+        <DialogContent dividers>
+          {createShiftError && (
+            <Alert severity="error" sx={{ mb: 2 }}>
+              {createShiftError}
+            </Alert>
+          )}
+          <TextField
+            fullWidth
+            required
+            label="Shift Name"
+            value={newShiftName}
+            onChange={(e) => setNewShiftName(e.target.value)}
+            sx={{ mb: 2 }}
+          />
+          <Box sx={{ display: "flex", gap: 2, mb: 2 }}>
+            <TextField
+              type="time"
+              fullWidth
+              required
+              label="Start Time"
+              value={newStartTime}
+              onChange={(e) => setNewStartTime(e.target.value)}
+              slotProps={{ inputLabel: { shrink: true } }}
+            />
+            <TextField
+              type="time"
+              fullWidth
+              required
+              label="End Time"
+              value={newEndTime}
+              onChange={(e) => setNewEndTime(e.target.value)}
+              slotProps={{ inputLabel: { shrink: true } }}
+            />
+          </Box>
+          <Box sx={{ display: "flex", gap: 2, mb: 2 }}>
+            <TextField
+              type="number"
+              fullWidth
+              required
+              label="Required Hours"
+              value={newRequiredHours}
+              onChange={(e) => setNewRequiredHours(e.target.value)}
+              slotProps={{ htmlInput: { min: 0.5, step: 0.5 } }}
+            />
+            <TextField
+              type="number"
+              fullWidth
+              label="Grace Minutes"
+              value={newGraceMinutes}
+              onChange={(e) => setNewGraceMinutes(e.target.value)}
+              slotProps={{ htmlInput: { min: 0, step: 1 } }}
+            />
+          </Box>
+          <FormControlLabel
+            control={
+              <Switch
+                checked={newOvertimeAllowed}
+                onChange={(e) => setNewOvertimeAllowed(e.target.checked)}
+              />
+            }
+            label="Overtime Allowed"
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button
+            onClick={() => setCreateShiftOpen(false)}
+            disabled={createShiftSubmitting}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={createShiftSubmitting}
+            onClick={async () => {
+              const reqHours = Number(newRequiredHours);
+              const graceMins = Number(newGraceMinutes || 0);
+              if (!newShiftName.trim()) {
+                setCreateShiftError("Shift name is required.");
+                return;
+              }
+              if (!Number.isFinite(reqHours) || reqHours <= 0) {
+                setCreateShiftError("Required hours must be greater than 0.");
+                return;
+              }
+              if (!Number.isFinite(graceMins) || graceMins < 0) {
+                setCreateShiftError("Grace minutes must be 0 or greater.");
+                return;
+              }
+              try {
+                setCreateShiftSubmitting(true);
+                setCreateShiftError("");
+                await createShift({
+                  shift_name: newShiftName.trim(),
+                  start_time: newStartTime,
+                  end_time: newEndTime,
+                  required_hours: reqHours,
+                  grace_minutes: graceMins,
+                  overtime_allowed: newOvertimeAllowed,
+                });
+                setCreateShiftOpen(false);
+                setSnackbarMessage("Shift created successfully.");
+                await fetchPageData();
+              } catch (err: any) {
+                setCreateShiftError(
+                  err?.response?.data?.message || "Failed to create shift."
+                );
+              } finally {
+                setCreateShiftSubmitting(false);
+              }
+            }}
+            sx={{ backgroundColor: "#087F75" }}
+          >
+            {createShiftSubmitting ? "Creating..." : "Create Shift"}
+          </Button>
         </DialogActions>
       </Dialog>
 

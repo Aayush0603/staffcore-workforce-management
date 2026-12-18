@@ -127,29 +127,30 @@ export async function storeSqlServerPunch(
     );
   }
 
+  const normalizedDeviceSerial = deviceSerial.trim();
+  const normalizedSourceTable = sourceTable.trim();
+  const normalizedEmployeeCode = punch.employeeCode.trim();
+
   /*
    * SQL Server dbo.Atten does not provide an identity column or primary key.
    *
    * Source Identity Key:
-   *   sourceRecordKey = [EmployeeCode, punchTime.toISOString()].join("|")
+   *   sourceRecordKey = [deviceSerial, EmployeeCode, punchTime.toISOString()].join("|")
    *
-   * Documented Collision & Idempotency Limitations:
-   * 1. Multi-punch within the same second: If an employee triggers multiple raw punches
-   *    within the same second/millisecond, they share the identical sourceRecordKey
-   *    and will be deduped via ON CONFLICT (source_table, source_record_key) DO UPDATE.
-   * 2. Multi-device uniqueness: The composite constraint is UNIQUE (source_table, source_record_key).
-   *    If distinct physical devices sync identical EmployeeCode and timestamp into the
-   *    same source_table, they collide.
+   * Guarantees:
+   * 1. Multi-punch within the same second on the same device: shares the identical
+   *    sourceRecordKey and is deduped via ON CONFLICT (source_table, source_record_key).
+   * 2. Multi-device uniqueness: Distinct physical devices syncing identical
+   *    EmployeeCode and timestamp into the same source_table produce distinct keys
+   *    and do not suppress each other.
    * 3. Direction exclusion: Direction is deliberately excluded from the identity key because
    *    the onsite eTimeTrackLite installation defaults Direction='out' for all rows,
    *    and source coordinate cursors track (LogDateTime, EmployeeCode).
-   * 4. Exactly-once capture: Because the source SQL Server table lacks a stable primary key
-   *    or commit sequence number, exactly-once capture from source cannot be guaranteed.
-   *    Deduplication and idempotency are enforced cloud-side via this composite constraint.
    */
   const sourceRecordKey =
     [
-      punch.employeeCode,
+      normalizedDeviceSerial,
+      normalizedEmployeeCode,
       punch.punchTime.toISOString(),
     ].join("|");
 
@@ -233,9 +234,9 @@ export async function storeSqlServerPunch(
         created_at
       `,
       [
-        deviceSerial,
-        sourceTable,
-        punch.employeeCode,
+        normalizedDeviceSerial,
+        normalizedSourceTable,
+        normalizedEmployeeCode,
         utcNaiveTimestamp,
         punch.direction,
         sourceRecordKey,
@@ -284,7 +285,7 @@ export async function storeSqlServerPunch(
       `,
       [
         employeeId,
-        sourceTable,
+        normalizedSourceTable,
         sourceRecordKey,
       ],
     );

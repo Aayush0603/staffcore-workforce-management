@@ -131,7 +131,7 @@ describe("F1-04 Group 2C-1 — Scheduling & Departments Transactional Audits (Mo
       const assignmentRow = { id: 19, employee_id: 10, shift_id: 2, effective_from: "2026-12-01" };
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
-        .mockResolvedValueOnce({ rows: [{ id: 10 }] })
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }] })
         .mockResolvedValueOnce({ rows: [{ id: 2 }] })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] })
@@ -160,7 +160,7 @@ describe("F1-04 Group 2C-1 — Scheduling & Departments Transactional Audits (Mo
       mockClientQuery.mockReset();
       mockClientQuery
         .mockResolvedValueOnce({ command: "BEGIN" })
-        .mockResolvedValueOnce({ rows: [{ id: 10 }] })
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }] })
         .mockResolvedValueOnce({ rows: [{ id: 2 }] })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] })

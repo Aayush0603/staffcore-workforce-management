@@ -101,58 +101,72 @@ describe("Phase 1 Concurrency & Migration 009 Integration (Local PostgreSQL)", (
     const db = pool!;
     const currentTracked = tracked!;
 
+    const expectRejectedInsert = async (
+      sql: string,
+      params: unknown[],
+      expectedCode: string,
+    ) => {
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        try {
+          await expect(client.query(sql, params)).rejects.toMatchObject({
+            code: expectedCode,
+          });
+        } finally {
+          await client.query("ROLLBACK").catch(() => undefined);
+        }
+      } finally {
+        client.release();
+      }
+    };
+
     // 1. Duplicate normalized shift name rejected (23505)
-    await expect(
-      db.query(
-        `INSERT INTO shifts (shift_name, start_time, end_time, required_hours) VALUES ($1, '09:00', '17:00', 8)`,
-        [`  day_${currentTracked.runId.toLowerCase()}  `],
-      ),
-    ).rejects.toMatchObject({ code: "23505" });
+    await expectRejectedInsert(
+      `INSERT INTO shifts (shift_name, start_time, end_time, required_hours) VALUES ($1, '09:00', '17:00', 8)`,
+      [`  day_${currentTracked.runId.toLowerCase()}  `],
+      "23505",
+    );
 
     // 2. Empty/whitespace shift_name rejected (23514)
-    await expect(
-      db.query(
-        `INSERT INTO shifts (shift_name, start_time, end_time, required_hours) VALUES ('   ', '09:00', '17:00', 8)`,
-      ),
-    ).rejects.toMatchObject({ code: "23514" });
+    await expectRejectedInsert(
+      `INSERT INTO shifts (shift_name, start_time, end_time, required_hours) VALUES ('   ', '09:00', '17:00', 8)`,
+      [],
+      "23514",
+    );
 
-    // 3. Invalid required_hours (NULL / <= 0) and negative grace_minutes rejected
-    await expect(
-      db.query(
-        `INSERT INTO shifts (shift_name, start_time, end_time, required_hours) VALUES ($1, '09:00', '17:00', NULL)`,
-        [`NullReq_${currentTracked.runId}`],
-      ),
-    ).rejects.toMatchObject({ code: "23502" });
+    // 3. Invalid required_hours (NULL / <= 0) and negative/NULL grace_minutes rejected
+    await expectRejectedInsert(
+      `INSERT INTO shifts (shift_name, start_time, end_time, required_hours) VALUES ($1, '09:00', '17:00', NULL)`,
+      [`NullReq_${currentTracked.runId}`],
+      "23502",
+    );
 
-    await expect(
-      db.query(
-        `INSERT INTO shifts (shift_name, start_time, end_time, required_hours) VALUES ($1, '09:00', '17:00', 0)`,
-        [`ZeroReq_${currentTracked.runId}`],
-      ),
-    ).rejects.toMatchObject({ code: "23514" });
+    await expectRejectedInsert(
+      `INSERT INTO shifts (shift_name, start_time, end_time, required_hours) VALUES ($1, '09:00', '17:00', 0)`,
+      [`ZeroReq_${currentTracked.runId}`],
+      "23514",
+    );
 
-    await expect(
-      db.query(
-        `INSERT INTO shifts (shift_name, start_time, end_time, grace_minutes, required_hours) VALUES ($1, '09:00', '17:00', -5, 8)`,
-        [`NegGrace_${currentTracked.runId}`],
-      ),
-    ).rejects.toMatchObject({ code: "23514" });
+    await expectRejectedInsert(
+      `INSERT INTO shifts (shift_name, start_time, end_time, grace_minutes, required_hours) VALUES ($1, '09:00', '17:00', -5, 8)`,
+      [`NegGrace_${currentTracked.runId}`],
+      "23514",
+    );
 
-    await expect(
-      db.query(
-        `INSERT INTO shifts (shift_name, start_time, end_time, grace_minutes, required_hours) VALUES ($1, '09:00', '17:00', NULL, 8)`,
-        [`NullGrace_${currentTracked.runId}`],
-      ),
-    ).rejects.toMatchObject({ code: "23502" });
+    await expectRejectedInsert(
+      `INSERT INTO shifts (shift_name, start_time, end_time, grace_minutes, required_hours) VALUES ($1, '09:00', '17:00', NULL, 8)`,
+      [`NullGrace_${currentTracked.runId}`],
+      "23502",
+    );
 
     // 4. Inverted employee_shift_assignments dates rejected (23514)
-    await expect(
-      db.query(
-        `INSERT INTO employee_shift_assignments (employee_id, shift_id, effective_from, effective_to)
-         VALUES ($1, $2, '2026-12-10', '2026-12-05')`,
-        [empOverlapId, shift1Id],
-      ),
-    ).rejects.toMatchObject({ code: "23514" });
+    await expectRejectedInsert(
+      `INSERT INTO employee_shift_assignments (employee_id, shift_id, effective_from, effective_to)
+       VALUES ($1, $2, '2026-12-10', '2026-12-05')`,
+      [empOverlapId, shift1Id],
+      "23514",
+    );
   });
 
   it("prevents concurrent overlapping shift assignments under READ COMMITTED", async () => {

@@ -681,6 +681,22 @@ describe("attendanceQueueWorker.service (Unit Tests)", () => {
     expect(mockConnect).toHaveBeenCalledTimes(1);
   });
 
+  it("stop clears scheduled polling timer so idle worker never triggers another poll", async () => {
+    mockQuery.mockResolvedValue({ rows: [], rowCount: 0 });
+
+    const worker = createAttendanceQueueWorker(mockPool, {
+      pollIntervalMs: 30,
+    });
+
+    worker.start();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+
+    await worker.stop();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+  });
+
   // Task 3.4.6.5.7: PostgreSQL parameter type inference regression tests
   describe("Task 3.4.6.5.7: PostgreSQL Parameter Type Inference Regression Tests", () => {
     it("fencedJobFailure explicitly casts $1::character varying(50) on all occurrences for RETRY", async () => {

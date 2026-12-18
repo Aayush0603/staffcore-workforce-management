@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import pool from "../config/db";
 
 import {
   syncSqlServerAttendance,
@@ -320,6 +321,140 @@ const isValidIsoDateOnly = (value: unknown): value is string => {
   }
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+/**
+ * GET /api/attendance-machine/quarantined-jobs
+ *
+ * Lists QUARANTINED attendance processing jobs for ADMIN review.
+ */
+export const getQuarantinedJobsController = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const authUser = (req as AuthRequest).user;
+    if (!authUser?.id || authUser.role !== "ADMIN") {
+      res.status(authUser?.id ? 403 : 401).json({
+        success: false,
+        message: authUser?.id ? "Forbidden: Insufficient privileges" : "Authentication required",
+      });
+      return;
+    }
+
+    const rawPage = req.query.page;
+    const rawLimit = req.query.limit;
+    const page = rawPage !== undefined ? Number(rawPage) : 1;
+    const limit = rawLimit !== undefined ? Number(rawLimit) : 20;
+
+    if (!Number.isInteger(page) || page < 1) {
+      res.status(400).json({ success: false, message: "page must be a positive integer" });
+      return;
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      res.status(400).json({ success: false, message: "limit must be an integer between 1 and 100" });
+      return;
+    }
+
+    const startDate = typeof req.query.start_date === "string" && req.query.start_date.trim() !== ""
+      ? req.query.start_date.trim()
+      : undefined;
+    const endDate = typeof req.query.end_date === "string" && req.query.end_date.trim() !== ""
+      ? req.query.end_date.trim()
+      : undefined;
+
+    if (startDate !== undefined && !isValidIsoDateOnly(startDate)) {
+      res.status(400).json({ success: false, message: "start_date must be a valid YYYY-MM-DD date" });
+      return;
+    }
+    if (endDate !== undefined && !isValidIsoDateOnly(endDate)) {
+      res.status(400).json({ success: false, message: "end_date must be a valid YYYY-MM-DD date" });
+      return;
+    }
+    if (startDate && endDate && startDate > endDate) {
+      res.status(400).json({ success: false, message: "start_date cannot be after end_date" });
+      return;
+    }
+
+    let employeeId: number | undefined;
+    if (req.query.employee_id !== undefined && String(req.query.employee_id).trim() !== "") {
+      const parsedEmpId = Number(req.query.employee_id);
+      if (!Number.isInteger(parsedEmpId) || parsedEmpId <= 0) {
+        res.status(400).json({ success: false, message: "employee_id must be a positive integer" });
+        return;
+      }
+      employeeId = parsedEmpId;
+    }
+
+    const conditions: string[] = ["j.status = 'QUARANTINED'"];
+    const params: unknown[] = [];
+
+    if (startDate) {
+      params.push(startDate);
+      conditions.push(`j.work_date >= $${params.length}::date`);
+    }
+    if (endDate) {
+      params.push(endDate);
+      conditions.push(`j.work_date <= $${params.length}::date`);
+    }
+    if (employeeId !== undefined) {
+      params.push(employeeId);
+      conditions.push(`j.employee_id = $${params.length}`);
+    }
+
+    const whereClause = `WHERE ${conditions.join(" AND ")}`;
+    const countResult = await pool.query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total FROM public.attendance_processing_jobs j ${whereClause}`,
+      params
+    );
+    const total = Number(countResult.rows[0]?.total ?? 0);
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const offset = (page - 1) * limit;
+
+    const dataParams = [...params, limit, offset];
+    const dataResult = await pool.query(
+      `
+      SELECT
+        j.id,
+        j.employee_id,
+        e.full_name AS employee_name,
+        e.employee_code AS employee_code,
+        j.device_serial,
+        j.employee_code AS machine_employee_code,
+        j.work_date::text AS work_date,
+        j.status,
+        j.retry_count,
+        j.last_error,
+        j.created_at,
+        j.updated_at
+      FROM public.attendance_processing_jobs j
+      LEFT JOIN public.employees e
+        ON e.id = j.employee_id
+      ${whereClause}
+      ORDER BY j.work_date DESC, j.id DESC
+      LIMIT $${dataParams.length - 1}
+      OFFSET $${dataParams.length}
+      `,
+      dataParams
+    );
+
+    res.status(200).json({
+      success: true,
+      data: dataResult.rows,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
+    });
+  } catch (error) {
+    console.error("Failed to list quarantined attendance jobs:", error);
+    res.status(500).json({
+      success: false,
+      message: "Failed to fetch quarantined attendance jobs",
+    });
+  }
 };
 
 /**

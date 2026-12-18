@@ -25,7 +25,10 @@ import {
   Tooltip,
   Snackbar,
   Alert,
+  Tabs,
+  Tab,
 } from "@mui/material";
+import QuarantinedJobsTab from "./QuarantinedJobsTab";
 
 import EditIcon from "@mui/icons-material/Edit";
 import SearchIcon from "@mui/icons-material/Search";
@@ -145,6 +148,11 @@ const Attendance = () => {
     useState<number | string>(0);
 
   const [editReason, setEditReason] =
+    useState("");
+
+  const [activeTab, setActiveTab] = useState<"records" | "quarantined">("records");
+
+  const [editCheckOut, setEditCheckOut] =
     useState("");
 
   /*
@@ -588,7 +596,7 @@ const Attendance = () => {
               : "View your attendance records and work hours"
           }
           actions={
-            isAdmin ? (
+            isAdmin && activeTab === "records" ? (
               <Button
                 variant="contained"
                 color="secondary"
@@ -606,6 +614,24 @@ const Attendance = () => {
           }
         />
 
+        {isAdmin && (
+          <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 3 }}>
+            <Tabs
+              value={activeTab}
+              onChange={(_, val) => setActiveTab(val)}
+              textColor="primary"
+              indicatorColor="primary"
+            >
+              <Tab value="records" label="Attendance Records" sx={{ fontWeight: 600 }} />
+              <Tab value="quarantined" label="Quarantined Jobs" sx={{ fontWeight: 600 }} />
+            </Tabs>
+          </Box>
+        )}
+
+        {isAdmin && activeTab === "quarantined" ? (
+          <QuarantinedJobsTab />
+        ) : (
+          <>
         {/* Filters */}
         <SectionCard sx={{ mb: 3 }}>
           <Box
@@ -1260,6 +1286,8 @@ const Attendance = () => {
 
                                           setEditReason("");
 
+                                          setEditCheckOut("");
+
                                           setOpenDialog(
                                             true
                                           );
@@ -1392,6 +1420,8 @@ const Attendance = () => {
             </>
           )}
         </SectionCard>
+          </>
+        )}
       </Box>
 
       {/* Attendance Correction Dialog */}
@@ -1415,10 +1445,35 @@ const Attendance = () => {
         </DialogTitle>
 
         <DialogContent>
+          {selectedAttendance?.check_in && (
+            <TextField
+              fullWidth
+              type="datetime-local"
+              label={
+                selectedAttendance.status === "MISSING_CHECKOUT" ||
+                !selectedAttendance.check_out
+                  ? "Complete Check-Out Time (IST)"
+                  : "Update Check-Out Time (IST, optional)"
+              }
+              value={editCheckOut}
+              onChange={(e) => setEditCheckOut(e.target.value)}
+              slotProps={{
+                inputLabel: { shrink: true },
+              }}
+              helperText={
+                editCheckOut.trim()
+                  ? "Total hours, overtime, and status will be recalculated automatically from shift rules."
+                  : "Leave blank to keep existing check-out and update status/overtime manually."
+              }
+              sx={{ mt: 2 }}
+            />
+          )}
+
           <TextField
             fullWidth
             select
             label="Status"
+            disabled={Boolean(editCheckOut.trim())}
             value={editStatus}
             onChange={(e) =>
               setEditStatus(
@@ -1466,6 +1521,7 @@ const Attendance = () => {
             fullWidth
             type="number"
             label="Overtime Hours"
+            disabled={Boolean(editCheckOut.trim())}
             value={editOvertime}
             slotProps={{
               htmlInput: {
@@ -1551,21 +1607,22 @@ const Attendance = () => {
                   return;
                 }
 
+                const trimmedCheckOut = editCheckOut.trim();
+
                 await updateAttendance(
                   selectedAttendance.id,
-                  {
-                    status:
-                      editStatus,
-                    remarks:
-                      editRemarks,
-                    overtime_hours:
-                      Number(
-                        editOvertime ||
-                          0
-                      ),
-                    override_reason:
-                      editReason.trim(),
-                  }
+                  trimmedCheckOut
+                    ? {
+                        check_out: trimmedCheckOut,
+                        remarks: editRemarks,
+                        override_reason: editReason.trim(),
+                      }
+                    : {
+                        status: editStatus,
+                        remarks: editRemarks,
+                        overtime_hours: Number(editOvertime || 0),
+                        override_reason: editReason.trim(),
+                      }
                 );
 
                 setOpenDialog(

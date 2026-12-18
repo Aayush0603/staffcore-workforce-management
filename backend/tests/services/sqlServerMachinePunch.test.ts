@@ -77,7 +77,7 @@ describe("SQL Server raw-punch persistence", () => {
     expect(mockQuery).toHaveBeenCalledTimes(1);
   });
 
-  it("uses employee code and timestamp as the source record key", async () => {
+  it("uses device serial, employee code and timestamp as the source record key", async () => {
     await storeSqlServerPunch(
       fakeClient,
       validPunch,
@@ -88,9 +88,28 @@ describe("SQL Server raw-punch persistence", () => {
 
     const parameters = mockQuery.mock.calls[0][1];
 
-    expect(parameters[5]).toBe("EMP010|2026-10-12T01:30:00.000Z");
+    expect(parameters[5]).toBe("UDR3261000320|EMP010|2026-10-12T01:30:00.000Z");
     expect(parameters[2]).toBe("EMP010");
     expect(parameters[3]).toBe("2026-10-12 01:30:00.000");
+  });
+
+  it("generates distinct source record keys for different devices with identical employeeCode and punchTime", async () => {
+    await storeSqlServerPunch(fakeClient, validPunch, "DEVICE-A", "dbo.Atten", 10);
+    await storeSqlServerPunch(fakeClient, validPunch, "DEVICE-B", "dbo.Atten", 10);
+
+    const keyA = mockQuery.mock.calls[0][1][5];
+    const keyB = mockQuery.mock.calls[1][1][5];
+
+    expect(keyA).toBe("DEVICE-A|EMP010|2026-10-12T01:30:00.000Z");
+    expect(keyB).toBe("DEVICE-B|EMP010|2026-10-12T01:30:00.000Z");
+    expect(keyA).not.toBe(keyB);
+  });
+
+  it("produces identical source record key for repeated sync of the same device and punch", async () => {
+    await storeSqlServerPunch(fakeClient, validPunch, "DEVICE-A", "dbo.Atten", 10);
+    await storeSqlServerPunch(fakeClient, validPunch, "DEVICE-A", "dbo.Atten", 10);
+
+    expect(mockQuery.mock.calls[0][1][5]).toBe(mockQuery.mock.calls[1][1][5]);
   });
 
   it("uses Step 1A INSERT ... ON CONFLICT DO NOTHING RETURNING for clean insert", async () => {
@@ -343,7 +362,7 @@ describe("SQL Server raw-punch persistence", () => {
       "EMP010",
       "2026-10-12 01:30:00.000",
       "IN",
-      "EMP010|2026-10-12T01:30:00.000Z",
+      "UDR3261000320|EMP010|2026-10-12T01:30:00.000Z",
       10,
     ]);
   });

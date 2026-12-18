@@ -159,8 +159,9 @@ describe("attendance synchronization service", () => {
       },
     },
     {
-      description: "missing checkout status with zero completed hours",
+      description: "no check-in and zero completed hours",
       overrides: {
+        checkIn: null,
         totalHours: 0,
         checkOut: null,
         processingStatus: "MISSING_CHECKOUT" as const,
@@ -168,8 +169,9 @@ describe("attendance synchronization service", () => {
       },
     },
     {
-      description: "null checkout time with zero completed hours",
+      description: "missing check-in with null checkout and zero completed hours",
       overrides: {
+        checkIn: null,
         totalHours: 0,
         checkOut: null,
       },
@@ -333,7 +335,7 @@ describe("attendance synchronization service", () => {
         null,
         4,
         0,
-        "HALF_DAY",
+        "MISSING_CHECKOUT",
         8,
       ]);
     });
@@ -376,12 +378,16 @@ describe("attendance synchronization service", () => {
         null,
         8,
         0,
-        "PRESENT",
+        "MISSING_CHECKOUT",
         8,
       ]);
     });
 
-    it("one punch only: does not invent or fabricate worked hours and skips persistence", async () => {
+    it("one punch only: persists MISSING_CHECKOUT with zero hours and null checkout", async () => {
+      mockQuery
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
       const onePunchAttendance = createAttendance({
         checkIn: "2026-10-12T08:00:00+05:30",
         checkOut: null,
@@ -399,11 +405,23 @@ describe("attendance synchronization service", () => {
       );
 
       expect(result.processed).toBe(1);
-      expect(result.inserted).toBe(0);
+      expect(result.inserted).toBe(1);
       expect(result.updated).toBe(0);
-      expect(result.skipped).toBe(1);
+      expect(result.skipped).toBe(0);
       expect(result.errors).toBe(0);
-      expect(mockQuery).not.toHaveBeenCalled();
+
+      const insertCall = mockQuery.mock.calls[1];
+      expect(insertCall[0]).toContain("INSERT INTO attendance");
+      expect(insertCall[1]).toEqual([
+        10,
+        "2026-10-12",
+        "2026-10-12T08:00:00+05:30",
+        null,
+        0,
+        0,
+        "MISSING_CHECKOUT",
+        8,
+      ]);
     });
 
     it("later checkout: existing attendance is recalculated from the complete set of punches", async () => {
@@ -534,10 +552,10 @@ describe("attendance synchronization service", () => {
       expect(result.updated).toBe(1);
 
       const updateCall = mockQuery.mock.calls[1];
-      // total_hours remains 6 (Math.max(4, 6))
+      // total_hours remains 6 (Math.max(4, 6)), status remains MISSING_CHECKOUT while check_out is null
       expect(updateCall[1][2]).toBe(6);
       expect(updateCall[1][3]).toBe(0);
-      expect(updateCall[1][4]).toBe("HALF_DAY");
+      expect(updateCall[1][4]).toBe("MISSING_CHECKOUT");
     });
   });
 
@@ -584,8 +602,8 @@ describe("attendance synchronization service", () => {
       expect(storedHours).toBe(6);
       // Overtime consistent with 6h worked on 8h required: 0h
       expect(storedOvertime).toBe(0);
-      // Status consistent with 6h worked on 8h required: HALF_DAY
-      expect(storedStatus).toBe("HALF_DAY");
+      // Status remains MISSING_CHECKOUT while check_out is null
+      expect(storedStatus).toBe("MISSING_CHECKOUT");
       expect(storedId).toBe(101);
     });
 
@@ -1158,7 +1176,7 @@ describe("attendance synchronization service", () => {
       const insertCall = mockQuery.mock.calls[1];
       const [sql, params] = insertCall;
 
-      // Verify exact SQL parameters: checkOut is null ($4), $8 is 8
+      // Verify exact SQL parameters: checkOut is null ($4), status is MISSING_CHECKOUT ($7), $8 is 8
       expect(params).toEqual([
         204,
         "2026-10-12",
@@ -1166,7 +1184,7 @@ describe("attendance synchronization service", () => {
         null,
         4,
         0,
-        "HALF_DAY",
+        "MISSING_CHECKOUT",
         8,
       ]);
 
@@ -2302,7 +2320,7 @@ describe("attendance synchronization service", () => {
         // Machine has missing checkout; manual row also has null checkout
         const rowWithNullCheckout = {
           ...activeManualOverrideRow,
-          status: "HALF_DAY",
+          status: "MISSING_CHECKOUT",
           total_hours: "4.00",
           overtime_hours: "0.00",
           check_in: "2026-11-20T08:00:00+05:30",

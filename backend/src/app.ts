@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import pool from "./config/db";
+import { resolveFrontendOrigin } from "./config/env";
 import path from "path";
 
 import departmentRoutes from "./routes/department.routes";
@@ -71,7 +72,7 @@ app.set("trust proxy", resolveTrustProxy(process.env.TRUST_PROXY));
 
 app.use(
   cors({
-    origin: process.env.FRONTEND_URL || "http://localhost:5173",
+    origin: resolveFrontendOrigin(process.env),
   })
 );
 

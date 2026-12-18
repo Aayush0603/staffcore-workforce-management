@@ -3,6 +3,7 @@ import { Router } from "express";
 import {
   syncSqlServerAttendanceController,
   agentSyncController,
+  getQuarantinedJobsController,
   requeueQuarantinedController,
 } from "../controllers/attendanceMachine.controller";
 
@@ -42,6 +43,13 @@ router.post(
   authenticateToken,
   authorizeRoles("ADMIN"),
   syncSqlServerAttendanceController
+);
+
+router.get(
+  "/quarantined-jobs",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  getQuarantinedJobsController
 );
 
 /**

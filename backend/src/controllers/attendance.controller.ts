@@ -42,6 +42,91 @@ const parsePositiveInteger = (value: unknown): number | null => {
   return null;
 };
 
+const isValidCalendarDateTime = (
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number
+): boolean => {
+  if (year < 1970 || year > 2100) return false;
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > 31) return false;
+  if (hour < 0 || hour > 23) return false;
+  if (minute < 0 || minute > 59) return false;
+  if (second < 0 || second > 59) return false;
+
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= daysInMonth[month - 1];
+};
+
+const nextIsoCalendarDate = (isoDate: string): string => {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const next = new Date(Date.UTC(y, m - 1, d + 1));
+  return next.toISOString().slice(0, 10);
+};
+
+const parseIstCheckoutInput = (
+  rawValue: unknown,
+  attendanceDate: string
+):
+  | { ok: true; naiveIst: string; ms: number }
+  | { ok: false; message: string } => {
+  if (typeof rawValue !== "string" || !rawValue.trim()) {
+    return { ok: false, message: "Invalid check_out timestamp" };
+  }
+
+  const trimmed = rawValue.trim();
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(Z|[+-]\d{2}(?::?\d{2})?)?$/.exec(
+      trimmed
+    );
+
+  if (!match) {
+    return {
+      ok: false,
+      message:
+        "Invalid check_out format. Expected YYYY-MM-DDTHH:mm or YYYY-MM-DD HH:mm:ss",
+    };
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+  const tz = match[7];
+
+  if (!isValidCalendarDateTime(year, month, day, hour, minute, second)) {
+    return { ok: false, message: "Invalid check_out calendar date or time" };
+  }
+
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const isoString = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(second)}${tz || "+05:30"}`;
+  const ms = new Date(isoString).getTime();
+
+  if (Number.isNaN(ms)) {
+    return { ok: false, message: "Invalid check_out timestamp" };
+  }
+
+  const istInstant = new Date(ms + 5.5 * 60 * 60 * 1000);
+  const istDate = `${istInstant.getUTCFullYear()}-${pad(istInstant.getUTCMonth() + 1)}-${pad(istInstant.getUTCDate())}`;
+  const naiveIst = `${istDate} ${pad(istInstant.getUTCHours())}:${pad(istInstant.getUTCMinutes())}:${pad(istInstant.getUTCSeconds())}`;
+
+  const allowedNextDate = nextIsoCalendarDate(attendanceDate);
+  if (istDate !== attendanceDate && istDate !== allowedNextDate) {
+    return {
+      ok: false,
+      message: `Check-out date (${istDate}) must be on attendance date (${attendanceDate}) or the next calendar day in IST`,
+    };
+  }
+
+  return { ok: true, naiveIst, ms };
+};
+
 export const checkIn = async (
   req: AuthRequest,
   res: Response
@@ -784,12 +869,16 @@ else if (
             ) AS paid_leave,
 
             COUNT(*) FILTER (
+              WHERE status = 'MISSING_CHECKOUT'
+            ) AS missing_checkout,
+
+            COUNT(*) FILTER (
               WHERE status = 'UNMARKED'
             ) AS unmarked
 
           FROM attendance
           WHERE attendance_date =
-          CURRENT_DATE
+          (NOW() AT TIME ZONE 'Asia/Kolkata')::date
         `);
 
       res.status(200).json({
@@ -849,10 +938,17 @@ else if (
       remarks,
       overtime_hours,
       override_reason,
+      check_out,
     } = req.body;
 
+    const hasCheckoutCompletion =
+      check_out !== undefined &&
+      check_out !== null &&
+      String(check_out).trim() !== "";
+
     /*
-     * Validate attendance status.
+     * Validate attendance status (required when not completing a missing checkout;
+     * when check_out is provided, status and hours are recalculated from shift rules).
      */
     const allowedStatuses = [
       "PRESENT",
@@ -862,27 +958,30 @@ else if (
       "UNMARKED",
     ];
 
-    if (
-      !status ||
-      !allowedStatuses.includes(status)
-    ) {
-      res.status(400).json({
-        success: false,
-        message:
-          "Invalid attendance status",
-      });
-      return;
+    if (!hasCheckoutCompletion) {
+      if (
+        !status ||
+        !allowedStatuses.includes(status)
+      ) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Invalid attendance status",
+        });
+        return;
+      }
     }
 
     /*
-     * Validate overtime.
+     * Validate overtime when not completing a missing checkout.
      */
-    const overtimeHours =
-      Number(overtime_hours);
+    const overtimeHours = hasCheckoutCompletion
+      ? 0
+      : Number(overtime_hours);
 
     if (
-      !Number.isFinite(overtimeHours) ||
-      overtimeHours < 0
+      !hasCheckoutCompletion &&
+      (!Number.isFinite(overtimeHours) || overtimeHours < 0)
     ) {
       res.status(400).json({
         success: false,
@@ -931,6 +1030,9 @@ else if (
           id,
           employee_id,
           attendance_date,
+          check_in::text AS check_in,
+          check_out::text AS check_out,
+          total_hours,
           status,
           remarks,
           overtime_hours,
@@ -979,32 +1081,136 @@ else if (
 
       /*
        * Apply manual correction and update override metadata.
+       * When check_out is supplied, validate it against check_in and IST date,
+       * then recalculate total_hours, overtime_hours and status from assigned shift.
        * Preserves existing fine_minutes, machine_* shadow columns, and conflict flags.
        */
-      const updateResult = await client.query(
-        `
-        UPDATE attendance
-        SET
-          status = $1,
-          remarks = $2,
-          overtime_hours = $3,
-          is_manual_override = TRUE,
-          override_user_id = $4,
-          override_at = NOW(),
-          override_reason = $5,
-          updated_at = NOW()
-        WHERE id = $6
-        RETURNING *
-        `,
-        [
-          status,
-          remarks ?? null,
-          overtimeHours,
-          adminUserId,
-          trimmedReason,
-          attendanceId,
-        ]
-      );
+      let finalStatus = status;
+      let finalOvertimeHours = overtimeHours;
+      let finalCheckOut: string | null | undefined = undefined;
+      let finalTotalHours: number | undefined = undefined;
+
+      if (hasCheckoutCompletion) {
+        if (!previousRecord.check_in) {
+          await client.query("ROLLBACK");
+          res.status(400).json({
+            success: false,
+            message: "Cannot complete checkout without an existing check-in time",
+          });
+          return;
+        }
+
+        const parsedCheckout = parseIstCheckoutInput(check_out, overrideDate);
+        if (!parsedCheckout.ok) {
+          await client.query("ROLLBACK");
+          res.status(400).json({
+            success: false,
+            message: parsedCheckout.message,
+          });
+          return;
+        }
+
+        const checkInMs = getTimestampMs(previousRecord.check_in);
+        if (checkInMs === null) {
+          await client.query("ROLLBACK");
+          res.status(400).json({
+            success: false,
+            message: "Existing check-in timestamp is invalid",
+          });
+          return;
+        }
+
+        if (parsedCheckout.ms <= checkInMs) {
+          await client.query("ROLLBACK");
+          res.status(400).json({
+            success: false,
+            message: "Check-out time must be later than check-in time",
+          });
+          return;
+        }
+
+        const workedHours = (parsedCheckout.ms - checkInMs) / (1000 * 60 * 60);
+        if (workedHours > 24) {
+          await client.query("ROLLBACK");
+          res.status(400).json({
+            success: false,
+            message: "Worked duration cannot exceed 24 hours",
+          });
+          return;
+        }
+
+        const shiftResolution = await resolveEmployeeShiftWithClient(
+          client,
+          Number(previousRecord.employee_id),
+          overrideDate
+        );
+        const requiredHours =
+          shiftResolution.status === "SHIFT_FOUND" &&
+          shiftResolution.shift &&
+          shiftResolution.shift.requiredHours > 0
+            ? shiftResolution.shift.requiredHours
+            : 8;
+
+        const calculated = calculateAttendanceFromHours(workedHours, requiredHours);
+        finalCheckOut = parsedCheckout.naiveIst;
+        finalTotalHours = calculated.totalHours;
+        finalStatus = calculated.status;
+        finalOvertimeHours = calculated.overtimeHours;
+      }
+
+      const updateResult = hasCheckoutCompletion
+        ? await client.query(
+            `
+            UPDATE attendance
+            SET
+              check_out = $1,
+              total_hours = $2,
+              status = $3,
+              remarks = $4,
+              overtime_hours = $5,
+              is_manual_override = TRUE,
+              override_user_id = $6,
+              override_at = NOW(),
+              override_reason = $7,
+              updated_at = NOW()
+            WHERE id = $8
+            RETURNING *
+            `,
+            [
+              finalCheckOut,
+              finalTotalHours,
+              finalStatus,
+              remarks ?? previousRecord.remarks ?? null,
+              finalOvertimeHours,
+              adminUserId,
+              trimmedReason,
+              attendanceId,
+            ]
+          )
+        : await client.query(
+            `
+            UPDATE attendance
+            SET
+              status = $1,
+              remarks = $2,
+              overtime_hours = $3,
+              is_manual_override = TRUE,
+              override_user_id = $4,
+              override_at = NOW(),
+              override_reason = $5,
+              updated_at = NOW()
+            WHERE id = $6
+            RETURNING *
+            `,
+            [
+              finalStatus,
+              remarks ?? null,
+              finalOvertimeHours,
+              adminUserId,
+              trimmedReason,
+              attendanceId,
+            ]
+          );
 
       const updatedRecord = updateResult.rows[0];
 
@@ -1025,12 +1231,18 @@ else if (
             remarks: previousRecord.remarks,
             overtime_hours: previousRecord.overtime_hours,
             fine_minutes: previousRecord.fine_minutes,
+            check_in: previousRecord.check_in,
+            check_out: previousRecord.check_out,
+            total_hours: previousRecord.total_hours,
           },
           updated: {
             status: updatedRecord.status,
             remarks: updatedRecord.remarks,
             overtime_hours: updatedRecord.overtime_hours,
             fine_minutes: updatedRecord.fine_minutes,
+            check_in: updatedRecord.check_in,
+            check_out: updatedRecord.check_out,
+            total_hours: updatedRecord.total_hours,
           },
           override_reason: trimmedReason,
         },

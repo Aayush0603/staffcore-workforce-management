@@ -44,6 +44,12 @@ export async function shutdownServer(signal: string): Promise<void> {
       console.log("Attendance queue worker stopped");
     };
 
+    const closeDatabasePool = async (): Promise<void> => {
+      const { default: pool } = await import("./config/db");
+      await pool.end();
+      console.log("PostgreSQL pool closed cleanly");
+    };
+
     let forceTimer: NodeJS.Timeout | null = null;
     let timedOut = false;
 
@@ -64,7 +70,10 @@ export async function shutdownServer(signal: string): Promise<void> {
 
     try {
       await Promise.race([
-        Promise.all([closeHttpServer(), stopWorker()]),
+        (async () => {
+          await Promise.all([closeHttpServer(), stopWorker()]);
+          await closeDatabasePool();
+        })(),
         timeoutPromise,
       ]);
 

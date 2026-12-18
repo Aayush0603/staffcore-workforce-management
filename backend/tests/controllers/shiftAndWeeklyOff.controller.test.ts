@@ -223,7 +223,7 @@ describe("Task 3.4.3.3: Shifts Access Control", () => {
 
       mockClientQuery
         .mockResolvedValueOnce({}) // BEGIN
-        .mockResolvedValueOnce({ rows: [{ id: 10 }], rowCount: 1 }) // SELECT id FROM employees WHERE id = $1 FOR UPDATE
+        .mockResolvedValueOnce({ rows: [{ id: 10, status: "ACTIVE" }], rowCount: 1 }) // SELECT id, status FROM employees WHERE id = $1 FOR UPDATE
         .mockResolvedValueOnce({ rows: [{ id: 2 }], rowCount: 1 }) // SELECT id FROM shifts WHERE id = $1
         .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // SELECT existing assignments FOR UPDATE
         .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // SELECT affected payroll lock_periods
@@ -239,7 +239,7 @@ describe("Task 3.4.3.3: Shifts Access Control", () => {
 
       const calls = mockClientQuery.mock.calls;
       expect(calls[0][0]).toBe("BEGIN");
-      expect(calls[1][0]).toContain("SELECT id\n        FROM employees\n        WHERE id = $1\n        FOR UPDATE");
+      expect(calls[1][0]).toContain("SELECT id, status\n        FROM employees\n        WHERE id = $1\n        FOR UPDATE");
       expect(calls[1][1]).toEqual([10]);
       expect(calls[calls.length - 1][0]).toBe("COMMIT");
       expect(mockClientRelease).toHaveBeenCalledTimes(1);

@@ -20,6 +20,7 @@ import AdminLayout from "../../layouts/AdminLayout/AdminLayout";
 import { PageHeader } from "../../components/common/PageHeader";
 import { SectionCard } from "../../components/common/SectionCard";
 import api from "../../services/api";
+import { API_URL } from "../../config/apiConfig";
 import {
   getOrganization,
   updateOrganization,
@@ -78,8 +79,6 @@ const ALLOWED_IMAGE_TYPES = new Set([
 ]);
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
-
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 const mapResponseToFormData = (
   data: Partial<OrganizationFormData> | null | undefined

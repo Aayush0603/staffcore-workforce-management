@@ -391,14 +391,12 @@ export const syncAttendanceToDatabaseWithClient =
         }
 
         /*
-         * When checkout is missing, only persist if completed working hours exist.
-         * For a single punch with zero completed hours, skip persistence so that
-         * no fabricated hours are written and the day remains UNMARKED.
+         * Only skip when neither check-in nor completed working hours exist.
+         * Single-punch records (checkIn present, checkOut null, totalHours = 0)
+         * and multi-punch records with an unmatched final punch (totalHours > 0,
+         * checkOut null) are both persisted as MISSING_CHECKOUT for HR review.
          */
-        if (
-          (record.processingStatus === "MISSING_CHECKOUT" || !record.checkOut) &&
-          record.totalHours <= 0
-        ) {
+        if (!record.checkIn && record.totalHours <= 0) {
           result.skipped++;
 
           result.details.push({
@@ -414,7 +412,7 @@ export const syncAttendanceToDatabaseWithClient =
             action: "SKIPPED",
 
             message:
-              "Checkout is missing and no completed working hours exist.",
+              "No valid check-in or completed working hours exist.",
           });
 
           continue;
@@ -507,10 +505,37 @@ export const syncAttendanceToDatabaseWithClient =
                 : 0;
             const machineTotalHours = Math.max(record.totalHours, prevMachineHours);
 
+            const incomingInMs = getTimestampMs(record.checkIn);
+            const prevMachineInMs = getTimestampMs(existingRow.machine_check_in);
+            let machineCheckIn: string | null = record.checkIn ?? existingRow.machine_check_in ?? null;
+            if (incomingInMs !== null && prevMachineInMs !== null) {
+              machineCheckIn = incomingInMs <= prevMachineInMs ? record.checkIn : existingRow.machine_check_in;
+            }
+
+            const incomingOutMs = getTimestampMs(record.checkOut);
+            const prevMachineOutMs = getTimestampMs(existingRow.machine_check_out);
+            let machineCheckOut: string | null = record.checkOut ?? existingRow.machine_check_out ?? null;
+            if (incomingOutMs !== null && prevMachineOutMs !== null) {
+              machineCheckOut = incomingOutMs >= prevMachineOutMs ? record.checkOut : existingRow.machine_check_out;
+            }
+
             let machineStatus: string;
             let machineOvertimeHours: number;
 
-            if (hasValidShift) {
+            if (
+              machineCheckOut === null &&
+              (record.processingStatus === "MISSING_CHECKOUT" || machineCheckIn !== null)
+            ) {
+              machineStatus = "MISSING_CHECKOUT";
+              machineOvertimeHours = hasValidShift
+                ? calculateAttendanceFromHours(
+                    machineTotalHours,
+                    record.requiredHours!
+                  ).overtimeHours
+                : (existingRow.machine_overtime_hours !== null && existingRow.machine_overtime_hours !== undefined
+                    ? Number(existingRow.machine_overtime_hours)
+                    : record.overtimeHours);
+            } else if (hasValidShift) {
               const machineCalc = calculateAttendanceFromHours(
                 machineTotalHours,
                 record.requiredHours!
@@ -526,20 +551,6 @@ export const syncAttendanceToDatabaseWithClient =
                 existingRow.machine_overtime_hours !== null && existingRow.machine_overtime_hours !== undefined
                   ? Number(existingRow.machine_overtime_hours)
                   : record.overtimeHours;
-            }
-
-            const incomingInMs = getTimestampMs(record.checkIn);
-            const prevMachineInMs = getTimestampMs(existingRow.machine_check_in);
-            let machineCheckIn: string | null = record.checkIn ?? existingRow.machine_check_in ?? null;
-            if (incomingInMs !== null && prevMachineInMs !== null) {
-              machineCheckIn = incomingInMs <= prevMachineInMs ? record.checkIn : existingRow.machine_check_in;
-            }
-
-            const incomingOutMs = getTimestampMs(record.checkOut);
-            const prevMachineOutMs = getTimestampMs(existingRow.machine_check_out);
-            let machineCheckOut: string | null = record.checkOut ?? existingRow.machine_check_out ?? null;
-            if (incomingOutMs !== null && prevMachineOutMs !== null) {
-              machineCheckOut = incomingOutMs >= prevMachineOutMs ? record.checkOut : existingRow.machine_check_out;
             }
 
             const conflictResult = detectMachineConflict(existingRow, {
@@ -601,12 +612,16 @@ export const syncAttendanceToDatabaseWithClient =
               existingRow.machine_check_in === undefined);
 
           if (isExplicitNonMachineRow) {
-            const machineStatus = hasValidShift
-              ? calculateAttendanceFromHours(
-                  Math.max(record.totalHours, Number(existingRow.machine_total_hours) || 0),
-                  record.requiredHours!,
-                ).status
-              : record.attendanceStatus;
+            const isMachineMissingCheckout =
+              record.processingStatus === "MISSING_CHECKOUT" || !record.checkOut;
+            const machineStatus = isMachineMissingCheckout
+              ? "MISSING_CHECKOUT"
+              : hasValidShift
+                ? calculateAttendanceFromHours(
+                    Math.max(record.totalHours, Number(existingRow.machine_total_hours) || 0),
+                    record.requiredHours!,
+                  ).status
+                : record.attendanceStatus;
             const machineOvertimeHours = hasValidShift
               ? calculateAttendanceFromHours(
                   Math.max(record.totalHours, Number(existingRow.machine_total_hours) || 0),
@@ -666,10 +681,38 @@ export const syncAttendanceToDatabaseWithClient =
           const existingHours = Number(existingRow.total_hours) || 0;
           const finalTotalHours = Math.max(record.totalHours, existingHours);
 
+          // Never erase an existing valid checkout with NULL; accept later valid checkouts
+          const incomingInMs = getTimestampMs(record.checkIn);
+          const existingInMs = getTimestampMs(existingRow.check_in);
+          let finalCheckIn: string | null = record.checkIn ?? existingRow.check_in ?? null;
+          if (incomingInMs !== null && existingInMs !== null) {
+            finalCheckIn = incomingInMs <= existingInMs ? record.checkIn : existingRow.check_in;
+          }
+
+          const incomingOutMs = getTimestampMs(record.checkOut);
+          const existingOutMs = getTimestampMs(existingRow.check_out);
+          let finalCheckOut: string | null = record.checkOut ?? existingRow.check_out ?? null;
+          if (incomingOutMs !== null && existingOutMs !== null) {
+            finalCheckOut = incomingOutMs >= existingOutMs ? record.checkOut : existingRow.check_out;
+          }
+
           let finalStatus: string;
           let finalOvertimeHours: number;
 
-          if (hasValidShift) {
+          if (
+            finalCheckOut === null &&
+            (record.processingStatus === "MISSING_CHECKOUT" || finalCheckIn !== null)
+          ) {
+            finalStatus = "MISSING_CHECKOUT";
+            finalOvertimeHours = hasValidShift
+              ? calculateAttendanceFromHours(
+                  finalTotalHours,
+                  record.requiredHours!
+                ).overtimeHours
+              : (existingRow.overtime_hours !== null && existingRow.overtime_hours !== undefined
+                  ? Number(existingRow.overtime_hours)
+                  : record.overtimeHours);
+          } else if (hasValidShift) {
             // Keep status and overtime consistent with the final stored hours
             // whenever the required shift hours are reliably available.
             const calculation = calculateAttendanceFromHours(
@@ -689,21 +732,6 @@ export const syncAttendanceToDatabaseWithClient =
               existingRow.overtime_hours !== null && existingRow.overtime_hours !== undefined
                 ? Number(existingRow.overtime_hours)
                 : record.overtimeHours;
-          }
-
-          // Never erase an existing valid checkout with NULL; accept later valid checkouts
-          const incomingInMs = getTimestampMs(record.checkIn);
-          const existingInMs = getTimestampMs(existingRow.check_in);
-          let finalCheckIn: string | null = record.checkIn ?? existingRow.check_in ?? null;
-          if (incomingInMs !== null && existingInMs !== null) {
-            finalCheckIn = incomingInMs <= existingInMs ? record.checkIn : existingRow.check_in;
-          }
-
-          const incomingOutMs = getTimestampMs(record.checkOut);
-          const existingOutMs = getTimestampMs(existingRow.check_out);
-          let finalCheckOut: string | null = record.checkOut ?? existingRow.check_out ?? null;
-          if (incomingOutMs !== null && existingOutMs !== null) {
-            finalCheckOut = incomingOutMs >= existingOutMs ? record.checkOut : existingRow.check_out;
           }
 
           await client.query(
@@ -837,6 +865,9 @@ export const syncAttendanceToDatabaseWithClient =
             END,
             status = CASE
               WHEN attendance.is_manual_override = TRUE THEN attendance.status
+              WHEN COALESCE(attendance.check_out, EXCLUDED.check_out) IS NULL
+                AND (EXCLUDED.status = 'MISSING_CHECKOUT' OR COALESCE(attendance.check_in, EXCLUDED.check_in) IS NOT NULL)
+                THEN 'MISSING_CHECKOUT'
               WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0 THEN
                 CASE
                   WHEN GREATEST(attendance.total_hours, EXCLUDED.total_hours) >= ($8::numeric) THEN 'PRESENT'
@@ -867,6 +898,9 @@ export const syncAttendanceToDatabaseWithClient =
               ELSE COALESCE(attendance.machine_overtime_hours, EXCLUDED.machine_overtime_hours, 0)
             END,
             machine_status = CASE
+              WHEN COALESCE(attendance.machine_check_out, EXCLUDED.machine_check_out) IS NULL
+                AND (EXCLUDED.machine_status = 'MISSING_CHECKOUT' OR COALESCE(attendance.machine_check_in, EXCLUDED.machine_check_in) IS NOT NULL)
+                THEN 'MISSING_CHECKOUT'
               WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0 THEN
                 CASE
                   WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= ($8::numeric) THEN 'PRESENT'
@@ -885,6 +919,9 @@ export const syncAttendanceToDatabaseWithClient =
                 CASE
                   WHEN attendance.status != (
                     CASE
+                      WHEN COALESCE(attendance.machine_check_out, EXCLUDED.machine_check_out) IS NULL
+                        AND (EXCLUDED.machine_status = 'MISSING_CHECKOUT' OR COALESCE(attendance.machine_check_in, EXCLUDED.machine_check_in) IS NOT NULL)
+                        THEN 'MISSING_CHECKOUT'
                       WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0 THEN
                         CASE
                           WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= ($8::numeric) THEN 'PRESENT'
@@ -925,6 +962,9 @@ export const syncAttendanceToDatabaseWithClient =
                 CASE
                   WHEN attendance.status != (
                     CASE
+                      WHEN COALESCE(attendance.machine_check_out, EXCLUDED.machine_check_out) IS NULL
+                        AND (EXCLUDED.machine_status = 'MISSING_CHECKOUT' OR COALESCE(attendance.machine_check_in, EXCLUDED.machine_check_in) IS NOT NULL)
+                        THEN 'MISSING_CHECKOUT'
                       WHEN ($8::numeric) IS NOT NULL AND ($8::numeric) > 0 THEN
                         CASE
                           WHEN GREATEST(COALESCE(attendance.machine_total_hours, 0), EXCLUDED.machine_total_hours) >= ($8::numeric) THEN 'PRESENT'
@@ -969,7 +1009,9 @@ export const syncAttendanceToDatabaseWithClient =
             record.checkOut,
             record.totalHours,
             record.overtimeHours,
-            record.attendanceStatus,
+            record.processingStatus === "MISSING_CHECKOUT" || !record.checkOut
+              ? "MISSING_CHECKOUT"
+              : record.attendanceStatus,
             hasValidShift ? record.requiredHours : null,
           ],
         );

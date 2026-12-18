@@ -15,6 +15,7 @@ const {
   mockWorkerStop,
   mockWorkerIsRunning,
   mockCreateAttendanceQueueWorker,
+  mockPoolEnd,
   resetMockWorker,
 } = vi.hoisted(() => {
   const mockClose = vi.fn((cb?: (err?: Error) => void) => {
@@ -48,6 +49,8 @@ const {
     processOnce: vi.fn(),
   }));
 
+  const mockPoolEnd = vi.fn(async () => {});
+
   const resetMockWorker = () => {
     running = false;
   };
@@ -59,6 +62,7 @@ const {
     mockWorkerStop,
     mockWorkerIsRunning,
     mockCreateAttendanceQueueWorker,
+    mockPoolEnd,
     resetMockWorker,
   };
 });
@@ -66,6 +70,12 @@ const {
 vi.mock("../src/app", () => ({
   default: {
     listen: mockListen,
+  },
+}));
+
+vi.mock("../src/config/db", () => ({
+  default: {
+    end: mockPoolEnd,
   },
 }));
 
@@ -113,6 +123,7 @@ describe("Server startup and graceful shutdown lifecycle", () => {
     expect(mockListen).toHaveBeenCalledTimes(1);
     expect(mockCreateAttendanceQueueWorker).toHaveBeenCalledTimes(1);
     expect(mockWorkerStart).toHaveBeenCalledTimes(1);
+    expect(mockPoolEnd).not.toHaveBeenCalled();
   });
 
   it("starts the worker only once even if startServer is called repeatedly", async () => {
@@ -123,6 +134,7 @@ describe("Server startup and graceful shutdown lifecycle", () => {
     expect(mockListen).toHaveBeenCalledTimes(1);
     expect(mockCreateAttendanceQueueWorker).toHaveBeenCalledTimes(1);
     expect(mockWorkerStart).toHaveBeenCalledTimes(1);
+    expect(mockPoolEnd).not.toHaveBeenCalled();
   });
 
   it("stops the worker and closes the HTTP server on SIGINT", async () => {
@@ -173,6 +185,7 @@ describe("Server startup and graceful shutdown lifecycle", () => {
 
     expect(mockWorkerStop).toHaveBeenCalledTimes(1);
     expect(mockClose).toHaveBeenCalledTimes(1);
+    expect(mockPoolEnd).toHaveBeenCalledTimes(1);
     expect(exitSpy).toHaveBeenCalledTimes(1);
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
@@ -195,13 +208,66 @@ describe("Server startup and graceful shutdown lifecycle", () => {
 
     expect(mockClose).toHaveBeenCalledTimes(1);
     expect(mockWorkerStop).toHaveBeenCalledTimes(1);
+    expect(mockPoolEnd).not.toHaveBeenCalled();
     expect(exitSpy).not.toHaveBeenCalled();
 
     resolveStop();
     await shutdownPromise;
 
+    expect(mockPoolEnd).toHaveBeenCalledTimes(1);
     expect(exitSpy).toHaveBeenCalledTimes(1);
     expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it("closes the pool only after both HTTP server and worker finish shutting down", async () => {
+    let resolveClose!: () => void;
+    let resolveStop!: () => void;
+    mockClose.mockImplementationOnce((cb?: (err?: Error) => void) => {
+      resolveClose = () => {
+        if (cb) cb();
+      };
+    });
+    mockWorkerStop.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStop = resolve;
+        })
+    );
+
+    const { startServer, shutdownServer } = await import("../src/server");
+    await startServer();
+
+    const shutdownPromise = shutdownServer("SIGTERM");
+    await Promise.resolve();
+
+    expect(mockPoolEnd).not.toHaveBeenCalled();
+
+    resolveClose();
+    await Promise.resolve();
+    expect(mockPoolEnd).not.toHaveBeenCalled();
+
+    resolveStop();
+    await shutdownPromise;
+
+    expect(mockPoolEnd).toHaveBeenCalledTimes(1);
+    expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it("logs pool shutdown error and exits with nonzero code without calling exit(0)", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockPoolEnd.mockRejectedValueOnce(new Error("Pool close failed"));
+
+    const { startServer, shutdownServer } = await import("../src/server");
+    await startServer();
+
+    await shutdownServer("SIGTERM");
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Error during graceful shutdown:",
+      expect.any(Error)
+    );
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(exitSpy).not.toHaveBeenCalledWith(0);
   });
 
   it("logs worker shutdown error and exits with nonzero code", async () => {

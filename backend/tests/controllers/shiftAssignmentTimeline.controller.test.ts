@@ -22,7 +22,7 @@ interface PayrollRecord {
 const state = {
   nextAssignmentId: 1,
   assignments: [] as AssignmentRecord[],
-  employees: [{ id: 10, shift_id: 1 }],
+  employees: [{ id: 10, shift_id: 1, status: "ACTIVE" }],
   shifts: [
     { id: 1, shift_name: "Shift A", start_time: "07:00:00", end_time: "15:00:00", required_hours: 8 },
     { id: 2, shift_name: "Shift B", start_time: "15:00:00", end_time: "23:00:00", required_hours: 8 },
@@ -37,7 +37,7 @@ const state = {
 let snapshot: {
   nextAssignmentId: number;
   assignments: AssignmentRecord[];
-  employees: { id: number; shift_id: number }[];
+  employees: { id: number; shift_id: number; status: string }[];
 } | null = null;
 
 function monthBounds(year: number, month: number): { start: string; end: string } {
@@ -91,7 +91,7 @@ const handleMockQuery = async (sql: string, params: unknown[] = []) => {
 
   if (normalized.includes("FROM employees WHERE id = $1 FOR UPDATE")) {
     const empId = Number(params[0]);
-    const rows = state.employees.filter((e) => e.id === empId).map((e) => ({ id: e.id }));
+    const rows = state.employees.filter((e) => e.id === empId).map((e) => ({ id: e.id, status: e.status }));
     return { rows, rowCount: rows.length };
   }
 
@@ -239,7 +239,7 @@ describe("Batch 2: Shift Assignment Timeline & Finalized Payroll Protection", ()
     vi.setSystemTime(new Date("2026-03-20T06:00:00.000Z")); // 2026-03-20 11:30 IST
     state.nextAssignmentId = 1;
     state.assignments = [];
-    state.employees = [{ id: 10, shift_id: 1 }];
+    state.employees = [{ id: 10, shift_id: 1, status: "ACTIVE" }];
     state.payrolls = [];
     state.executedSql = [];
     state.advisoryLocks = [];
@@ -426,5 +426,36 @@ describe("Batch 2: Shift Assignment Timeline & Finalized Payroll Protection", ()
     expect(state.assignments).toEqual([
       { id: 1, employee_id: 10, shift_id: 1, effective_from: "2026-01-01", effective_to: null },
     ]);
+  });
+
+  it("rejects shift assignment to an INACTIVE employee with HTTP 409", async () => {
+    state.employees = [{ id: 10, shift_id: 1, status: "INACTIVE" }];
+    const call = makeReqRes({ employee_id: 10, shift_id: 2, effective_from: "2026-03-01" });
+
+    await assignShift(call.req, call.res);
+
+    expect(call.res.status).toHaveBeenCalledWith(409);
+    expect(call.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: false,
+        message: "Cannot assign shift to an inactive employee",
+      })
+    );
+    expect(state.assignments).toEqual([]);
+  });
+
+  it("rejects shift assignment when employee is missing with HTTP 404", async () => {
+    state.employees = [];
+    const call = makeReqRes({ employee_id: 999, shift_id: 2, effective_from: "2026-03-01" });
+
+    await assignShift(call.req, call.res);
+
+    expect(call.res.status).toHaveBeenCalledWith(404);
+    expect(call.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: false,
+        message: "Employee not found",
+      })
+    );
   });
 });
