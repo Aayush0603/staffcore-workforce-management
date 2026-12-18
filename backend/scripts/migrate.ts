@@ -197,7 +197,36 @@ function getDatabaseConfig(targetEnv: string): ClientConfig {
   const host = process.env.MIGRATOR_DB_HOST || process.env.DB_HOST || 'localhost';
   const port = parseInt(process.env.MIGRATOR_DB_PORT || process.env.DB_PORT || '5432', 10);
   const database = process.env.MIGRATOR_DB_NAME || process.env.DB_NAME || 'hospital_management';
-  const ssl = targetEnv === 'production' ? { rejectUnauthorized: true } : false;
+  let ssl: ClientConfig['ssl'] = false;
+
+  if (targetEnv === 'production') {
+    const homeDirectory = process.env.USERPROFILE || process.env.HOME;
+
+    if (!homeDirectory) {
+      throw new Error('Production TLS configuration requires a valid user home directory.');
+    }
+
+    const caPath = path.join(
+      homeDirectory,
+      '.supabase',
+      'prod-ca-2021.crt'
+    );
+
+    if (!fs.existsSync(caPath)) {
+      throw new Error(`Production Supabase CA certificate not found: ${caPath}`);
+    }
+
+    const ca = fs.readFileSync(caPath, 'utf8');
+
+    if (!ca.includes('-----BEGIN CERTIFICATE-----')) {
+      throw new Error('Production Supabase CA certificate is not a valid PEM file.');
+    }
+
+    ssl = {
+      ca,
+      rejectUnauthorized: true,
+    };
+  }
 
   if (targetEnv === 'production') {
     if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
@@ -1163,6 +1192,7 @@ export async function verifyMigration008Schema(
 ): Promise<boolean> {
   const errStart = errors.length;
 
+
   const colRes = await client.query<{
     data_type: string;
     numeric_precision: number | string | null;
@@ -1170,12 +1200,38 @@ export async function verifyMigration008Schema(
     is_nullable: string;
     column_default: string | null;
   }>(
-    `SELECT data_type, numeric_precision, numeric_scale, is_nullable, column_default
-     FROM information_schema.columns
-     WHERE table_schema = 'public'
-       AND table_name = 'payroll'
-       AND column_name = 'payable_overtime_hours'`
+    `SELECT
+       t.typname AS data_type,
+       CASE
+         WHEN t.typname = 'numeric' AND a.atttypmod >= 4
+         THEN ((a.atttypmod - 4) >> 16) & 65535
+         ELSE NULL
+       END AS numeric_precision,
+       CASE
+         WHEN t.typname = 'numeric' AND a.atttypmod >= 4
+         THEN (a.atttypmod - 4) & 65535
+         ELSE NULL
+       END AS numeric_scale,
+       CASE
+         WHEN a.attnotnull THEN 'NO'
+         ELSE 'YES'
+       END AS is_nullable,
+       pg_get_expr(ad.adbin, ad.adrelid) AS column_default
+     FROM pg_attribute a
+     JOIN pg_class c ON c.oid = a.attrelid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     JOIN pg_type t ON t.oid = a.atttypid
+     LEFT JOIN pg_attrdef ad
+       ON ad.adrelid = a.attrelid
+       AND ad.adnum = a.attnum
+     WHERE n.nspname = 'public'
+       AND c.relname = 'payroll'
+       AND c.relkind IN ('r', 'p')
+       AND a.attname = 'payable_overtime_hours'
+       AND a.attnum > 0
+       AND NOT a.attisdropped`
   );
+
 
   if (!hasMigration008) {
     if (colRes.rows.length > 0) {
