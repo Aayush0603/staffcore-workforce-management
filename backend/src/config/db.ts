@@ -1,5 +1,6 @@
 import { Pool, types } from "pg";
 import dotenv from "dotenv";
+import { getPerfContext, isPerfLoggingEnabled, recordDbQueryMs } from "../utils/perfLogger";
 
 dotenv.config();
 
@@ -117,5 +118,22 @@ export function resolveDbPoolConfig(
 }
 
 const pool = new Pool(resolveDbPoolConfig(process.env));
+
+if (typeof pool.query === "function") {
+  const originalPoolQuery = pool.query.bind(pool) as (...args: unknown[]) => unknown;
+  pool.query = ((...args: unknown[]) => {
+    if (!isPerfLoggingEnabled() || !getPerfContext()) {
+      return originalPoolQuery(...args);
+    }
+    const startNs = process.hrtime.bigint();
+    const result = originalPoolQuery(...args);
+    if (result && typeof (result as Promise<unknown>).finally === "function") {
+      return (result as Promise<unknown>).finally(() => {
+        recordDbQueryMs(Number(process.hrtime.bigint() - startNs) / 1_000_000);
+      });
+    }
+    return result;
+  }) as typeof pool.query;
+}
 
 export default pool;

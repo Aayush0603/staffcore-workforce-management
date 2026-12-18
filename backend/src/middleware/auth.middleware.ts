@@ -8,6 +8,7 @@ import jwt from "jsonwebtoken";
 
 import pool from "../config/db";
 import { JWT_SECRET } from "../config/env";
+import { getPerfContext, recordAuthMs } from "../utils/perfLogger";
 
 export interface AuthRequest
   extends Request {
@@ -20,6 +21,7 @@ export const authenticateToken = async (
   res: Response,
   next: NextFunction
 ): Promise<void> => {
+  const authStartNs = getPerfContext() ? process.hrtime.bigint() : null;
   const authHeader = req.headers.authorization;
 
   if (!authHeader) {
@@ -143,6 +145,9 @@ export const authenticateToken = async (
       employee_id: user.employee_id,
     };
 
+    if (authStartNs !== null) {
+      recordAuthMs(Number(process.hrtime.bigint() - authStartNs) / 1_000_000);
+    }
     next();
   } catch (error) {
     console.error("AUTHENTICATION DATABASE ERROR:", error);

@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import pool from "./config/db";
+import { createPerfRequestMiddleware } from "./utils/perfLogger";
 import { resolveFrontendOrigin } from "./config/env";
 import path from "path";
 
@@ -77,6 +78,7 @@ app.use(
 );
 
 app.use(express.json({ limit: "1mb" }));
+app.use(createPerfRequestMiddleware(pool));
 
 app.use("/api/departments", departmentRoutes);
 app.use("/api/employees", employeeRoutes);

@@ -5,6 +5,7 @@ import jwt from "jsonwebtoken";
 import { PoolClient } from "pg";
 import { AuthRequest } from "../middleware/auth.middleware";
 import { JWT_SECRET } from "../config/env";
+import { getPerfContext, recordBcryptMs } from "../utils/perfLogger";
 import { insertAuditLogInTransaction } from "../services/audit.service";
 
 export const loginUser = async (
@@ -64,11 +65,15 @@ if (userResult.rows.length === 0) {
     }
 
 
+    const bcryptStartNs = getPerfContext() ? process.hrtime.bigint() : null;
     const isPasswordValid =
       await bcrypt.compare(
         password,
         user.password_hash
       );
+    if (bcryptStartNs !== null) {
+      recordBcryptMs(Number(process.hrtime.bigint() - bcryptStartNs) / 1_000_000);
+    }
 
     if (!isPasswordValid) {
       res.status(401).json({
